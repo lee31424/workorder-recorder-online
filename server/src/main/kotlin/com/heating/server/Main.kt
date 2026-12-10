@@ -134,6 +134,15 @@ fun Application.module() {
             call.respond(response)
         }
 
+        // ---------------- 单张工单状态（打开详情前确认是否已被删除） ----------------
+        get("/v1/ticket/{id}") {
+            call.operatorOrNull()
+                ?: return@get call.respond(HttpStatusCode.Unauthorized, ErrorResponse("未授权"))
+            val id = call.parameters["id"].orEmpty()
+            val (exists, deleted) = db.ticketState(id)
+            call.respond(TicketStateResponse(id, exists, deleted))
+        }
+
         // ---------------- 准实时等待（长轮询） ----------------
         get("/v1/wait") {
             call.operatorOrNull()

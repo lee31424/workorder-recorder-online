@@ -180,3 +180,10 @@ data class OperatorDto(
 data class WaitResponse(
     val seq: Long
 )
+
+@Serializable
+data class TicketStateResponse(
+    val id: String,
+    val exists: Boolean,
+    val deleted: Boolean
+)

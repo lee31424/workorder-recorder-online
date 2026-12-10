@@ -823,4 +823,17 @@ class Db(private val path: String) {
             }
         }
     }
+
+    /** 查询单张工单在服务端的状态（是否存在 / 是否已删除） */
+    fun ticketState(id: String): Pair<Boolean, Boolean> = synchronized(this) {
+        connect().use { c ->
+            c.prepareStatement("SELECT deleted_at FROM tickets WHERE id=?").use { ps ->
+                ps.setString(1, id)
+                ps.executeQuery().use { rs ->
+                    if (!rs.next()) false to false
+                    else true to (rs.getObject("deleted_at") != null)
+                }
+            }
+        }
+    }
 }

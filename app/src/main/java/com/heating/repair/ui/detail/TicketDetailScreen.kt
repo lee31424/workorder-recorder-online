@@ -70,7 +70,9 @@ fun TicketDetailScreen(
     val app = context.applicationContext as HeatingApp
     val viewModel: TicketDetailViewModel = viewModel(
         factory = viewModelFactory {
-            initializer { TicketDetailViewModel(app.graph.repository, ticketId) }
+            initializer {
+                TicketDetailViewModel(app.graph.repository, ticketId, app.graph.syncEngine)
+            }
         }
     )
     val ticket by viewModel.ticket.collectAsStateWithLifecycle()
@@ -84,6 +86,32 @@ fun TicketDetailScreen(
     LaunchedEffect(ticket?.id) {
         val current = ticket
         if (current != null && edited == null) edited = current
+    }
+
+    // 打开详情先向服务端确认；停留在详情页期间也定期复核
+    LaunchedEffect(ticketId) {
+        while (true) {
+            viewModel.verifyOnServer()
+            kotlinx.coroutines.delay(3000)
+        }
+    }
+
+    val deletedOnServer by viewModel.deletedOnServer.collectAsStateWithLifecycle()
+    if (deletedOnServer) {
+        AlertDialog(
+            onDismissRequest = {
+                viewModel.dismissDeleted()
+                onBack()
+            },
+            title = { Text("工单已被删除") },
+            text = { Text("这张工单在服务端已被删除，本机已同步移入「最近删除」。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.dismissDeleted()
+                    onBack()
+                }) { Text("知道了") }
+            }
+        )
     }
 
     fun dial(phone: String) {

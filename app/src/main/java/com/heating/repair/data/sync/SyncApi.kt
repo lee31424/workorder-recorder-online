@@ -108,4 +108,18 @@ class SyncApi {
         return request(url = url, token = token, body = null, method = "GET", readTimeoutMs = (timeoutSec + 10) * 1000L)
             .mapCatching { json.decodeFromString(WaitResponse.serializer(), it).seq }
     }
+
+    /** 查询服务端上这张工单是否已被删除 */
+    suspend fun ticketState(
+        baseUrl: String,
+        token: String,
+        id: String
+    ): Result<TicketStateDto> {
+        return request(
+            url = "${normalize(baseUrl)}/v1/ticket/$id",
+            token = token,
+            body = null,
+            method = "GET"
+        ).mapCatching { json.decodeFromString(TicketStateDto.serializer(), it) }
+    }
 }

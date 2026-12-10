@@ -35,10 +35,10 @@ interface TicketDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(tickets: List<TicketEntity>)
 
-    @Query("UPDATE tickets SET deletedAt = :timestamp, updatedAt = :timestamp, rev = rev + 1 WHERE id = :id")
+    @Query("UPDATE tickets SET deletedAt = :timestamp, updatedAt = :timestamp, rev = rev + 1, syncState = 'DIRTY' WHERE id = :id")
     suspend fun softDelete(id: String, timestamp: Long)
 
-    @Query("UPDATE tickets SET deletedAt = NULL, updatedAt = :timestamp, rev = rev + 1 WHERE id = :id")
+    @Query("UPDATE tickets SET deletedAt = NULL, updatedAt = :timestamp, rev = rev + 1, syncState = 'DIRTY' WHERE id = :id")
     suspend fun restore(id: String, timestamp: Long)
 
     @Query("SELECT COUNT(*) FROM tickets WHERE deletedAt IS NULL")

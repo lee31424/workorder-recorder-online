@@ -13,8 +13,29 @@ import kotlinx.coroutines.launch
 
 class TicketDetailViewModel(
     private val repository: TicketRepository,
-    private val ticketId: String
+    private val ticketId: String,
+    private val syncEngine: com.heating.repair.data.sync.SyncEngine? = null
 ) : ViewModel() {
+
+    private val _deletedOnServer = kotlinx.coroutines.flow.MutableStateFlow(false)
+    /** 服务端确认这张工单已被删除 */
+    val deletedOnServer: kotlinx.coroutines.flow.StateFlow<Boolean> = _deletedOnServer
+
+    /** 打开详情时先问服务端：这张工单还在吗 */
+    fun verifyOnServer() {
+        val engine = syncEngine ?: return
+        viewModelScope.launch {
+            val deleted = runCatching { engine.isDeletedOnServer(ticketId) }.getOrNull()
+            if (deleted == true) {
+                _deletedOnServer.value = true
+                repository.softDelete(ticketId)
+            }
+        }
+    }
+
+    fun dismissDeleted() {
+        _deletedOnServer.value = false
+    }
 
     val ticket: StateFlow<TicketEntity?> = repository.observeTicket(ticketId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)

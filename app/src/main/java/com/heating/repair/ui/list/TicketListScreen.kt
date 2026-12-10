@@ -41,6 +41,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -103,6 +104,17 @@ fun TicketListScreen(
     var menuExpanded by remember { mutableStateOf(false) }
     // 左滑「上膛」中的工单；点击空白处会清空它，取消这次删除
     var armedTicketId by remember { mutableStateOf<String?>(null) }
+    var refreshing by remember { mutableStateOf(false) }
+    val onRefresh: () -> Unit = {
+        if (!refreshing) {
+            refreshing = true
+            scope.launch {
+                runCatching { app.graph.syncEngine.syncNow() }
+                kotlinx.coroutines.delay(400)
+                refreshing = false
+            }
+        }
+    }
 
     // 列表变化后清理已选条目
     LaunchedEffect(state.items) {
@@ -278,7 +290,12 @@ fun TicketListScreen(
                     }
                 }
             } else {
-                LazyColumn(modifier = Modifier.weight(1f)) {
+                PullToRefreshBox(
+                    isRefreshing = refreshing,
+                    onRefresh = onRefresh,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(items = state.items, key = { it.id }) { ticket ->
                         val isSelected = selectedIds.contains(ticket.id)
                         TicketCard(
@@ -312,6 +329,7 @@ fun TicketListScreen(
                             onSetStatus = { status -> viewModel.setStatus(ticket.id, status) },
                             onDial = { dial(ticket.phone) }
                         )
+                    }
                     }
                 }
             }

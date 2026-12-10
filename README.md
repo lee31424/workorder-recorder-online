@@ -7,7 +7,7 @@
 
 - 仓库：`lee31424/workorder-recorder-online`
 - 包名：`com.heating.repair.online`（与离线版 `com.heating.repair` 并存，互不覆盖）
-- 版本：1.4.0（versionCode 15）
+- 版本：1.4.1（versionCode 16）
 - 最低系统：Android 8.0（minSdk 26）
 - 权限：仅 `INTERNET`（同步用）；不申请存储 / 通讯录 / 电话权限
 
@@ -268,3 +268,9 @@ App 端「设置 → 同步设置」填地址 + 6 位配对码即可。
 - **历史**：该操作人以前用过、后来换绑给别人的设备
 
 同一台手机先后绑到不同操作人时，两个操作人的记录都会保留（`device_history` 表）。
+
+## 1.4.1 修复与新增
+
+- **删除同步修复**：`softDelete` / `restore` 之前没把 `syncState` 置为 `DIRTY`，导致删除永远不会推送；现在删除会立刻同步到其他设备与服务端（实测服务端出现 `deletedAt`）
+- **下拉刷新**：工单列表页、最近删除页均支持下拉手动同步（`PullToRefreshBox`）
+- **打开前校验**：点开工单详情时向服务端查询该工单状态（`GET /v1/ticket/{id}`），若已被删除则弹出「工单已被删除」，本机同步移入最近删除；停留在详情页时每 3 秒复核一次

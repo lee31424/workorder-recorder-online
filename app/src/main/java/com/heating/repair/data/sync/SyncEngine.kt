@@ -271,6 +271,17 @@ class SyncEngine(
             .getOrElse { return false }
         return seq > state.lastSeq
     }
+
+    /**
+     * 打开工单前向服务端确认：返回 null 表示未绑定/查询失败（不阻断），
+     * true 表示服务端已删除该工单。
+     */
+    suspend fun isDeletedOnServer(ticketId: String): Boolean? {
+        val state = prefs.state.value
+        if (!state.enabled || !state.paired) return null
+        val dto = api.ticketState(state.baseUrl, state.token, ticketId).getOrNull() ?: return null
+        return dto.deleted
+    }
 }
 
 internal fun TicketEntity.toFieldMap(): Map<String, String> = mapOf(

@@ -126,3 +126,10 @@ data class HealthResponse(
 
 @Serializable
 data class WaitResponse(val seq: Long)
+
+@Serializable
+data class TicketStateDto(
+    val id: String = "",
+    val exists: Boolean = false,
+    val deleted: Boolean = false
+)

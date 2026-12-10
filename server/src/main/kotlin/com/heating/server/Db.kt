@@ -126,6 +126,17 @@ class Db(private val path: String) {
                         last_seen INTEGER NOT NULL
                     )"""
                 )
+                // 操作人使用过的设备历史（后台展示用）
+                st.execute(
+                    """CREATE TABLE IF NOT EXISTS device_history (
+                        operator_id TEXT NOT NULL,
+                        device_id TEXT NOT NULL,
+                        device_name TEXT NOT NULL DEFAULT '',
+                        first_seen INTEGER NOT NULL,
+                        last_seen INTEGER NOT NULL,
+                        PRIMARY KEY (operator_id, device_id)
+                    )"""
+                )
                 // 历史记录增加操作人列（老库自动补）
                 runCatching {
                     st.execute("ALTER TABLE ticket_history ADD COLUMN operator TEXT NOT NULL DEFAULT ''")
@@ -589,6 +600,22 @@ class Db(private val path: String) {
                 ps.executeUpdate()
             }
 
+            // 记录这台设备由该操作人使用过（后台历史设备）
+            c.prepareStatement(
+                """INSERT INTO device_history(operator_id,device_id,device_name,first_seen,last_seen)
+                   VALUES(?,?,?,?,?)
+                   ON CONFLICT(operator_id,device_id) DO UPDATE SET
+                     device_name=excluded.device_name,
+                     last_seen=excluded.last_seen"""
+            ).use { ps ->
+                ps.setString(1, operatorId)
+                ps.setString(2, request.deviceId)
+                ps.setString(3, request.deviceName)
+                ps.setLong(4, now)
+                ps.setLong(5, now)
+                ps.executeUpdate()
+            }
+
             val token = UUID.randomUUID().toString().replace("-", "") +
                 UUID.randomUUID().toString().replace("-", "")
             c.prepareStatement(
@@ -649,12 +676,33 @@ class Db(private val path: String) {
                     }
                 }
             }
+            val historic = mutableMapOf<String, MutableList<DeviceDto>>()
+            c.createStatement().use { st ->
+                st.executeQuery(
+                    """SELECT d.operator_id, d.device_id, d.device_name, d.first_seen, d.last_seen, o.name
+                       FROM device_history d JOIN operators o ON o.id = d.operator_id
+                       ORDER BY d.last_seen DESC"""
+                ).use { rs ->
+                    while (rs.next()) {
+                        historic.getOrPut(rs.getString("operator_id")) { mutableListOf() } += DeviceDto(
+                            deviceId = rs.getString("device_id"),
+                            deviceName = rs.getString("device_name"),
+                            operatorName = rs.getString("name"),
+                            boundAt = rs.getLong("first_seen"),
+                            lastSeen = rs.getLong("last_seen")
+                        )
+                    }
+                }
+            }
             c.createStatement().use { st ->
                 st.executeQuery("SELECT id, name, created_at FROM operators ORDER BY created_at").use { rs ->
                     val list = mutableListOf<OperatorDto>()
                     while (rs.next()) {
                         val id = rs.getString(1)
-                        list += OperatorDto(id, rs.getString(2), rs.getLong(3), devices[id].orEmpty())
+                        list += OperatorDto(
+                            id, rs.getString(2), rs.getLong(3),
+                            devices[id].orEmpty(), historic[id].orEmpty()
+                        )
                     }
                     list
                 }

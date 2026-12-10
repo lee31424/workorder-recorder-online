@@ -17,6 +17,7 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
@@ -129,7 +130,24 @@ fun Application.module() {
                 log.info("push device={} ops={} applied={} conflict={}",
                     request.deviceId.take(8), request.ops.size, applied, conflicts)
             }
+            ChangeBus.publish(response.nextSeq)
             call.respond(response)
+        }
+
+        // ---------------- 准实时等待（长轮询） ----------------
+        get("/v1/wait") {
+            call.operatorOrNull()
+                ?: return@get call.respond(HttpStatusCode.Unauthorized, ErrorResponse("未授权"))
+            val since = call.request.queryParameters["since"]?.toLongOrNull() ?: 0L
+            val timeoutSec = (call.request.queryParameters["timeout"]?.toIntOrNull() ?: 25).coerceIn(1, 60)
+            val current = db.currentSeq()
+            if (current > since) {
+                return@get call.respond(WaitResponse(current))
+            }
+            val changed = kotlinx.coroutines.withTimeoutOrNull(timeoutSec * 1000L) {
+                ChangeBus.seqFlow.first { it > since }
+            }
+            call.respond(WaitResponse(changed ?: db.currentSeq()))
         }
 
         // ---------------- 管理页 ----------------
@@ -269,19 +287,21 @@ private fun adminPage(
     includeDeleted: Boolean
 ): String {
     val deviceRows = if (operators.isEmpty()) {
-        "<tr><td colspan=5>还没有设备绑定</td></tr>"
+        "<tr><td colspan=6>还没有设备绑定</td></tr>"
     } else {
         operators.joinToString("") { op ->
-            if (op.devices.isEmpty()) {
-                "<tr><td>${op.name}</td><td colspan=3>（暂无设备）</td><td></td></tr>"
+            val currentIds = op.devices.map { it.deviceId }.toSet()
+            val currentRows = if (op.devices.isEmpty()) {
+                "<tr><td rowspan=2>${op.name}</td><td colspan=5>（当前无绑定设备）</td></tr>"
             } else {
                 op.devices.joinToString("") { d ->
                     """
                     <tr>
-                      <td>${op.name}</td>
+                      <td rowspan=${op.devices.size + op.historicDevices.count { it.deviceId !in currentIds }.coerceAtLeast(1)}>${op.name}</td>
                       <td>${d.deviceName.ifBlank { "未知设备" }}</td>
                       <td><code>${d.deviceId.take(8)}</code></td>
                       <td>${formatTime(d.lastSeen)}</td>
+                      <td>当前</td>
                       <td>
                         <form method="post" action="/admin/unbind?token=$token&deviceId=${d.deviceId}" style="display:inline">
                           <button type="submit">解绑</button>
@@ -291,6 +311,18 @@ private fun adminPage(
                     """.trimIndent()
                 }
             }
+            val historyRows = op.historicDevices.filter { it.deviceId !in currentIds }.joinToString("") { d ->
+                """
+                <tr>
+                  <td>${d.deviceName.ifBlank { "未知设备" }}</td>
+                  <td><code>${d.deviceId.take(8)}</code></td>
+                  <td>${formatTime(d.lastSeen)}</td>
+                  <td><span style="color:#888">历史</span></td>
+                  <td></td>
+                </tr>
+                """.trimIndent()
+            }
+            currentRows + historyRows
         }
     }
 
@@ -364,7 +396,7 @@ private fun adminPage(
 
         <h3>已绑定设备（操作人 + 机器码）</h3>
         <table>
-          <tr><th>操作人</th><th>设备</th><th>机器码</th><th>最后在线</th><th>操作</th></tr>
+          <tr><th>操作人</th><th>设备</th><th>机器码</th><th>最后在线</th><th>状态</th><th>操作</th></tr>
           $deviceRows
         </table>
 

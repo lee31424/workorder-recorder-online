@@ -172,5 +172,11 @@ data class OperatorDto(
     val id: String,
     val name: String,
     val createdAt: Long,
-    val devices: List<DeviceDto> = emptyList()
+    val devices: List<DeviceDto> = emptyList(),
+    val historicDevices: List<DeviceDto> = emptyList()
+)
+
+@Serializable
+data class WaitResponse(
+    val seq: Long
 )

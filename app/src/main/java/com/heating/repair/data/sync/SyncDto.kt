@@ -123,3 +123,6 @@ data class HealthResponse(
     val version: String = "",
     val seq: Long = 0
 )
+
+@Serializable
+data class WaitResponse(val seq: Long)

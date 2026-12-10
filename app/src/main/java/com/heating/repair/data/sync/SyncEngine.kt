@@ -259,9 +259,19 @@ class SyncEngine(
         runCatching {
             json.decodeFromString(kotlinx.serialization.serializer<Map<String, String>>(), raw)
         }.getOrDefault(emptyMap())
-}
 
-// ---------------- 转换 ----------------
+    /**
+     * 准实时等待：阻塞到服务端有新变更（或超时）。
+     * 返回 true 表示有变更需要拉取。
+     */
+    suspend fun waitForChange(timeoutSec: Int = 25): Boolean {
+        val state = prefs.state.value
+        if (!state.enabled || !state.paired) return false
+        val seq = api.waitChange(state.baseUrl, state.token, state.lastSeq, timeoutSec)
+            .getOrElse { return false }
+        return seq > state.lastSeq
+    }
+}
 
 internal fun TicketEntity.toFieldMap(): Map<String, String> = mapOf(
     "community" to community,

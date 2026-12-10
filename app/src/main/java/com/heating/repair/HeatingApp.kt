@@ -41,6 +41,13 @@ class AppGraph(context: Context) {
     )
 
     init {
+        // 本地一改就立刻推一次，其他设备通过长轮询马上看到
+        applicationScope.launch {
+            repository.mutations.collect {
+                kotlinx.coroutines.delay(300)
+                syncInBackground()
+            }
+        }
         // 启动时清理回收站里超过保留期的工单
         applicationScope.launch {
             runCatching { repository.purgeExpiredTrash() }

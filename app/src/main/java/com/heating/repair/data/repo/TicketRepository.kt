@@ -291,14 +291,24 @@ class TicketRepository(
     suspend fun markHistorySynced(ids: List<String>) {
         if (ids.isNotEmpty()) historyDao.markSynced(ids)
     }
+    private val _mutations = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+    /** 本地发生了写入（建单/改单/删单），用于触发即时同步 */
+    val mutations: kotlinx.coroutines.flow.SharedFlow<Unit> = _mutations
+
+    private fun notifyMutation() {
+        _mutations.tryEmit(Unit)
+    }
+
     /** 所有历史记录统一补「操作人」 */
     private suspend fun insertHistory(item: HistoryEntity) {
         historyDao.insert(item.copy(operator = operatorProvider()))
+        notifyMutation()
     }
 
     private suspend fun insertHistoryAll(items: List<HistoryEntity>) {
         val op = operatorProvider()
         historyDao.insertAll(items.map { it.copy(operator = op) })
+        notifyMutation()
     }
 
     companion object {

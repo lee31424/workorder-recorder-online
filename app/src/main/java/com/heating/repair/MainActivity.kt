@@ -5,6 +5,11 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -42,11 +47,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** 前台准实时同步：长轮询服务端，一有变更立刻拉取 */
+    private fun startLiveSync() {
+        val graph = (applicationContext as HeatingApp).graph
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (isActive) {
+                    val changed = runCatching { graph.syncEngine.waitForChange(25) }.getOrDefault(false)
+                    if (changed) {
+                        runCatching { graph.syncEngine.syncNow() }
+                    } else {
+                        kotlinx.coroutines.delay(1500)
+                    }
+                }
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         // 回前台：读剪贴板 + 后台同步一次
         window.decorView.post { checkClipboard() }
         (applicationContext as HeatingApp).graph.syncInBackground()
+        startLiveSync()
     }
 
     override fun onNewIntent(intent: Intent) {

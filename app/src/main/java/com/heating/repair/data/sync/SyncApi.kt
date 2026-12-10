@@ -70,16 +70,20 @@ class SyncApi {
         url: String,
         token: String?,
         body: String?,
-        method: String
+        method: String,
+        readTimeoutMs: Long = 15_000L
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            val requestClient = client.newBuilder()
+                .readTimeout(readTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .build()
             val builder = Request.Builder().url(url)
             if (!token.isNullOrBlank()) builder.header("Authorization", "Bearer $token")
             when (method) {
                 "GET" -> builder.get()
                 "POST" -> builder.post((body ?: "{}").toRequestBody(jsonMedia))
             }
-            client.newCall(builder.build()).execute().use { response ->
+            requestClient.newCall(builder.build()).execute().use { response ->
                 val text = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IllegalStateException(
@@ -92,4 +96,16 @@ class SyncApi {
     }
 
     private fun normalize(baseUrl: String): String = normalizeSyncUrl(baseUrl)
+
+    /** 长轮询：等服务端有新变更（或超时返回当前 seq），用于准实时同步 */
+    suspend fun waitChange(
+        baseUrl: String,
+        token: String,
+        since: Long,
+        timeoutSec: Int = 25
+    ): Result<Long> {
+        val url = "${normalize(baseUrl)}/v1/wait?since=$since&timeout=$timeoutSec"
+        return request(url = url, token = token, body = null, method = "GET", readTimeoutMs = (timeoutSec + 10) * 1000L)
+            .mapCatching { json.decodeFromString(WaitResponse.serializer(), it).seq }
+    }
 }

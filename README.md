@@ -3,11 +3,11 @@
 > **该软件还有离线版**（纯单机、零权限、数据只存手机），请移步：
 > <https://github.com/lee31424/workorder-recorder-offline>
 
-联网版 = 离线版的全部功能 + **NAS 多设备同步**（账号、实时共享、字段级冲突合并、断网可用）。
+联网版 = 离线版的全部功能 + **NAS 多设备同步**（账号、实时共享、字段级冲突合并、断网可用）。应用名：**工单助手联网版**。
 
 - 仓库：`lee31424/workorder-recorder-online`
-- 包名：`com.heating.repair`
-- 版本：1.2.1（versionCode 9）
+- 包名：`com.heating.repair.online`（与离线版 `com.heating.repair` 并存，互不覆盖）
+- 版本：1.2.2（versionCode 10）
 - 最低系统：Android 8.0（minSdk 26）
 - 权限：仅 `INTERNET`（同步用）；不申请存储 / 通讯录 / 电话权限
 
@@ -152,6 +152,7 @@ app/src/main/java/com/heating/repair/
 | 版本 | versionCode | 内容 |
 |---|---|---|
 | 1.1.1 | 7 | 仓库更名为 offline；README 增加在线版入口 |
+| 1.2.2 | 10 | 联网版改为独立包名 com.heating.repair.online、应用名「工单助手联网版」，可与离线版共存 |
 | 1.2.1 | 9 | 接入 NAS 双向同步：配对、增量拉取、批量推送、字段级三方合并、同步设置页 |
 | 1.2.0 | 8 | 联网版仓库基线 |
 | 1.1.0 | 6 | 正式版：最近删除支持批量删除；回收站 14 天自动清理 |

@@ -86,6 +86,11 @@ fun Application.module() {
 
     routing {
 
+        // ---------------- 首页 ----------------
+        get("/") {
+            call.respondText(landingPage(db.serverId(), db.currentSeq()), ContentType.Text.Html)
+        }
+
         // ---------------- 健康检查 ----------------
         get("/v1/health") {
             call.respond(
@@ -136,8 +141,16 @@ fun Application.module() {
 
         // ---------------- 管理页 ----------------
         get("/admin") {
-            if (call.request.queryParameters["token"] != adminToken) {
-                return@get call.respondText("unauthorized", status = HttpStatusCode.Unauthorized)
+            val provided = call.request.queryParameters["token"]
+            if (provided.isNullOrBlank()) {
+                return@get call.respondText(loginPage(error = null), ContentType.Text.Html)
+            }
+            if (provided != adminToken) {
+                return@get call.respondText(
+                    loginPage(error = "口令不正确"),
+                    ContentType.Text.Html,
+                    HttpStatusCode.Unauthorized
+                )
             }
             val accounts = db.listAccounts()
             call.respondText(adminPage(accounts), ContentType.Text.Html)
@@ -266,3 +279,45 @@ private fun exportDaily(dir: String) {
         ?.forEach { it.delete() }
     log.info("每日导出完成: {} 条工单", doc.tickets.size)
 }
+
+private fun landingPage(serverId: String, seq: Long): String = """
+    <html><head><meta charset="utf-8"><title>工单助手 · 同步服务</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <style>
+      body{font-family:sans-serif;max-width:640px;margin:48px auto;padding:0 20px;line-height:1.6}
+      .ok{color:#2e7d32;font-weight:bold}
+      code{background:#f3f3f3;padding:2px 6px;border-radius:4px}
+      input,button{font-size:16px;padding:8px 10px;border-radius:6px;border:1px solid #ccc}
+    </style></head><body>
+    <h2>工单助手 · 同步服务</h2>
+    <p class="ok">● 服务正在运行</p>
+    <p>serverId：<code>$serverId</code><br>当前序列：<code>$seq</code></p>
+    <h3>管理入口</h3>
+    <p>输入管理口令（服务端 <code>ADMIN_TOKEN</code>）进入管理页，可创建账号、生成 6 位配对码与二维码。</p>
+    <form method="get" action="/admin">
+      <input name="token" placeholder="管理口令" size="28" required>
+      <button type="submit">进入管理页</button>
+    </form>
+    <hr>
+    <p style="color:#888;font-size:13px">
+      接口：<code>/v1/health</code> <code>/v1/pair</code> <code>/v1/changes</code> <code>/v1/push</code><br>
+      手机端在「设置 → 同步设置」填本机地址 + 配对码即可。
+    </p>
+    </body></html>
+""".trimIndent()
+
+private fun loginPage(error: String?): String = """
+    <html><head><meta charset="utf-8"><title>管理登录</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <style>body{font-family:sans-serif;max-width:520px;margin:64px auto;padding:0 20px}
+    input,button{font-size:16px;padding:8px 10px;border-radius:6px;border:1px solid #ccc}</style>
+    </head><body>
+    <h2>工单助手 · 管理登录</h2>
+    ${if (error != null) "<p style='color:#c62828'>$error</p>" else ""}
+    <form method="get" action="/admin">
+      <input name="token" placeholder="管理口令（ADMIN_TOKEN）" size="28" required>
+      <button type="submit">进入</button>
+    </form>
+    <p style="color:#888;font-size:13px">口令在 NAS 的 ~/heating-sync/.env 里</p>
+    </body></html>
+""".trimIndent()

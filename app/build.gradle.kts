@@ -13,11 +13,12 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.heating.repair"
+        // 联网版独立包名：不与离线版（com.heating.repair）互相覆盖，可同时安装
+        applicationId = "com.heating.repair.online"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.2.1"
+        versionCode = 10
+        versionName = "1.2.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

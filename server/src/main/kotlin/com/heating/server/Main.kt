@@ -12,6 +12,7 @@ import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondRedirect
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -91,7 +92,7 @@ fun Application.module() {
 
         // ---------------- 健康检查 ----------------
         get("/v1/health") {
-            call.respond(HealthResponse(serverId = db.serverId(), version = "1.3.0", seq = db.currentSeq()))
+            call.respond(HealthResponse(serverId = db.serverId(), version = "1.4.0", seq = db.currentSeq()))
         }
 
         // ---------------- 绑定操作人（取代配对码） ----------------
@@ -142,7 +143,22 @@ fun Application.module() {
                     loginPage("口令不正确"), ContentType.Text.Html, HttpStatusCode.Unauthorized
                 )
             }
-            call.respondText(adminPage(db.listOperators(), token, null), ContentType.Text.Html)
+            val status = call.request.queryParameters["status"]?.takeIf { it.isNotBlank() }
+            val keyword = call.request.queryParameters["q"]?.takeIf { it.isNotBlank() }
+            val includeDeleted = call.request.queryParameters["deleted"] == "1"
+            call.respondText(
+                adminPage(
+                    operators = db.listOperators(),
+                    tickets = db.adminTickets(status, keyword, includeDeleted),
+                    counts = db.ticketCounts(),
+                    token = token,
+                    notice = null,
+                    statusFilter = status,
+                    keyword = keyword.orEmpty(),
+                    includeDeleted = includeDeleted
+                ),
+                ContentType.Text.Html
+            )
         }
 
         post("/admin/unbind") {
@@ -150,7 +166,7 @@ fun Application.module() {
             if (!checkAdmin(token)) return@post call.respondText("unauthorized", status = HttpStatusCode.Unauthorized)
             val deviceId = call.request.queryParameters["deviceId"].orEmpty()
             db.unbindDevice(deviceId)
-            call.respondText(adminPage(db.listOperators(), token, null), ContentType.Text.Html)
+            call.respondRedirect("/admin?token=$token")
         }
 
         post("/admin/password") {
@@ -158,15 +174,12 @@ fun Application.module() {
             val newPassword = call.request.queryParameters["newPassword"].orEmpty().trim()
             if (!checkAdmin(token)) return@post call.respondText("unauthorized", status = HttpStatusCode.Unauthorized)
             if (newPassword.length < 4) {
-                return@post call.respondText(adminPage(db.listOperators(), token, "新口令至少 4 位"), ContentType.Text.Html)
+                return@post call.respondRedirect("/admin?token=$token&error=short")
             }
             val salt = UUID.randomUUID().toString().take(8)
             db.setAdminPassword(salt, hashPassword(salt, newPassword))
             log.info("管理口令已被修改")
-            call.respondText(
-                adminPage(db.listOperators(), token, "管理口令已更新，请用新口令重新登录"),
-                ContentType.Text.Html
-            )
+            call.respondRedirect("/admin?token=$newPassword&changed=1")
         }
     }
 }
@@ -245,13 +258,22 @@ private fun loginPage(error: String?): String = """
 private fun formatTime(ts: Long): String =
     if (ts <= 0) "—" else SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(ts))
 
-private fun adminPage(operators: List<OperatorDto>, token: String, notice: String? = null): String {
-    val rows = if (operators.isEmpty()) {
+private fun adminPage(
+    operators: List<OperatorDto>,
+    tickets: List<Db.AdminTicketRow>,
+    counts: Map<String, Int>,
+    token: String,
+    notice: String?,
+    statusFilter: String?,
+    keyword: String,
+    includeDeleted: Boolean
+): String {
+    val deviceRows = if (operators.isEmpty()) {
         "<tr><td colspan=5>还没有设备绑定</td></tr>"
     } else {
         operators.joinToString("") { op ->
-            val deviceRows = if (op.devices.isEmpty()) {
-                "<tr><td>${op.name}</td><td colspan=3>（暂无设备）</td></tr>"
+            if (op.devices.isEmpty()) {
+                "<tr><td>${op.name}</td><td colspan=3>（暂无设备）</td><td></td></tr>"
             } else {
                 op.devices.joinToString("") { d ->
                     """
@@ -269,27 +291,81 @@ private fun adminPage(operators: List<OperatorDto>, token: String, notice: Strin
                     """.trimIndent()
                 }
             }
-            deviceRows
         }
+    }
+
+    val ticketRows = if (tickets.isEmpty()) {
+        "<tr><td colspan=8>没有符合条件的工单</td></tr>"
+    } else {
+        tickets.joinToString("") { row ->
+            val t = row.ticket
+            val statusColor = if (t.status.contains("完成")) "#2e7d32" else "#c62828"
+            val deletedTag = if (t.deletedAt != null) " <span style='color:#999'>（已删除）</span>" else ""
+            """
+            <tr>
+              <td>${t.community} ${t.building} ${t.unit} ${t.room}</td>
+              <td>${t.owner}</td>
+              <td>${t.phone}${if (t.phone2.isBlank()) "" else "<br>" + t.phone2}</td>
+              <td>${escapeHtml(t.content)}</td>
+              <td style="color:$statusColor">${t.status}$deletedTag</td>
+              <td>${t.assignee.ifBlank { "—" }}</td>
+              <td>${row.lastOperator.ifBlank { "—" }}</td>
+              <td>${formatTime(t.updatedAt)}</td>
+            </tr>
+            """.trimIndent()
+        }
+    }
+
+    val undone = counts["未完成"] ?: 0
+    val done = counts["已完成"] ?: 0
+    fun chip(label: String, value: String): String {
+        val active = (statusFilter ?: "") == value
+        val style = if (active) "background:#1976d2;color:#fff;border-color:#1976d2" else ""
+        return "<a href=\"/admin?token=$token&status=$value&q=${java.net.URLEncoder.encode(keyword, "UTF-8")}&deleted=${if (includeDeleted) 1 else 0}\" " +
+            "style=\"padding:4px 12px;border:1px solid #ccc;border-radius:14px;text-decoration:none;$style\">$label</a>"
     }
 
     return """
         <html><head><meta charset="utf-8"><title>工单助手 · 同步后台</title>
         <meta name="viewport" content="width=device-width,initial-scale=1">
         <style>
-          body{font-family:sans-serif;padding:24px;max-width:900px;margin:0 auto}
-          table{border-collapse:collapse;width:100%%}td,th{border:1px solid #ddd;padding:8px 12px;text-align:left}
+          body{font-family:sans-serif;padding:24px;max-width:1200px;margin:0 auto}
+          table{border-collapse:collapse;width:100%%;font-size:14px}td,th{border:1px solid #e2e2e2;padding:7px 10px;text-align:left;vertical-align:top}
+          th{background:#f5f5f5}
           input,button{font-size:14px;padding:6px 10px;border-radius:6px;border:1px solid #ccc}
-          h3{margin-top:28px}
+          h3{margin-top:30px}
+          .chips a{margin-right:8px}
         </style></head><body>
         <h2>工单助手 · 同步后台</h2>
         ${if (notice != null) "<p style='color:#2e7d32'>$notice</p>" else ""}
         <p>serverId：<code>${db.serverId()}</code> · 当前序列：${db.currentSeq()}</p>
 
+        <h3>工单（未完成 $undone · 已完成 $done）</h3>
+        <form method="get" action="/admin" style="margin-bottom:10px">
+          <input type="hidden" name="token" value="$token">
+          <input type="hidden" name="status" value="${statusFilter ?: ""}">
+          <input name="q" value="${escapeHtml(keyword)}" placeholder="搜小区 / 房号 / 业主 / 电话 / 内容" size="30">
+          <button type="submit">搜索</button>
+          <a href="/admin?token=$token" style="margin-left:10px">重置</a>
+        </form>
+        <div class="chips" style="margin-bottom:12px">
+          ${chip("全部", "")}
+          ${chip("未完成", "未完成")}
+          ${chip("已完成", "已完成")}
+          <a href="/admin?token=$token&status=${statusFilter ?: ""}&q=${java.net.URLEncoder.encode(keyword, "UTF-8")}&deleted=${if (includeDeleted) 0 else 1}"
+             style="padding:4px 12px;border:1px solid #ccc;border-radius:14px;text-decoration:none">
+            ${if (includeDeleted) "隐藏已删除" else "显示已删除"}
+          </a>
+        </div>
+        <table>
+          <tr><th>地址</th><th>业主</th><th>电话</th><th>报修内容</th><th>状态</th><th>维修人</th><th>最后操作人</th><th>更新时间</th></tr>
+          $ticketRows
+        </table>
+
         <h3>已绑定设备（操作人 + 机器码）</h3>
         <table>
           <tr><th>操作人</th><th>设备</th><th>机器码</th><th>最后在线</th><th>操作</th></tr>
-          $rows
+          $deviceRows
         </table>
 
         <h3>修改管理口令</h3>
@@ -302,7 +378,10 @@ private fun adminPage(operators: List<OperatorDto>, token: String, notice: Strin
     """.trimIndent()
 }
 
-
+private fun escapeHtml(text: String): String = text
+    .replace("&", "&amp;")
+    .replace("<", "&lt;")
+    .replace(">", "&gt;")
 private fun exportDaily(dir: String) {
     val target = java.io.File(dir)
     target.mkdirs()

@@ -692,4 +692,87 @@ class Db(private val path: String) {
         }
         Unit
     }
+
+    // ---------------- 后台查看工单 ----------------
+
+    data class AdminTicketRow(
+        val ticket: TicketDto,
+        val lastOperator: String
+    )
+
+    fun adminTickets(
+        status: String? = null,
+        keyword: String? = null,
+        includeDeleted: Boolean = false,
+        limit: Int = 300
+    ): List<AdminTicketRow> = synchronized(this) {
+        connect().use { c ->
+            val where = mutableListOf<String>()
+            val args = mutableListOf<Any>()
+            if (!includeDeleted) where += "t.deleted_at IS NULL"
+            if (!status.isNullOrBlank()) {
+                where += "t.status = ?"
+                args += status
+            }
+            if (!keyword.isNullOrBlank()) {
+                where += "(t.community LIKE ? OR t.building LIKE ? OR t.room LIKE ? OR t.owner LIKE ? OR t.phone LIKE ? OR t.content LIKE ?)"
+                repeat(6) { args += "%${keyword.trim()}%" }
+            }
+            val sql = """
+                SELECT t.*, (
+                    SELECT h.operator FROM ticket_history h
+                    WHERE h.ticket_id = t.id ORDER BY h.created_at DESC LIMIT 1
+                ) AS last_operator
+                FROM tickets t
+                ${if (where.isEmpty()) "" else "WHERE " + where.joinToString(" AND ")}
+                ORDER BY t.updated_at DESC
+                LIMIT $limit
+            """.trimIndent()
+            c.prepareStatement(sql).use { ps ->
+                args.forEachIndexed { i, v -> ps.setString(i + 1, v.toString()) }
+                ps.executeQuery().use { rs ->
+                    val rows = mutableListOf<AdminTicketRow>()
+                    while (rs.next()) {
+                        val statusLabel = rs.getString("status")
+                        rows += AdminTicketRow(
+                            TicketDto(
+                                id = rs.getString("id"),
+                                community = rs.getString("community"),
+                                building = rs.getString("building"),
+                                unit = rs.getString("unit"),
+                                room = rs.getString("room"),
+                                owner = rs.getString("owner"),
+                                phone = rs.getString("phone"),
+                                phone2 = rs.getString("phone2"),
+                                content = rs.getString("content"),
+                                status = statusLabel,
+                                contactNote = rs.getString("contact_note"),
+                                assignee = rs.getString("assignee"),
+                                createdAt = rs.getLong("created_at"),
+                                updatedAt = rs.getLong("updated_at"),
+                                deletedAt = rs.getObject("deleted_at")?.let { rs.getLong("deleted_at") },
+                                rev = rs.getInt("rev")
+                            ),
+                            rs.getString("last_operator").orEmpty()
+                        )
+                    }
+                    rows
+                }
+            }
+        }
+    }
+
+    fun ticketCounts(): Map<String, Int> = synchronized(this) {
+        connect().use { c ->
+            c.createStatement().use { st ->
+                st.executeQuery(
+                    "SELECT status, COUNT(*) AS n FROM tickets WHERE deleted_at IS NULL GROUP BY status"
+                ).use { rs ->
+                    val map = mutableMapOf<String, Int>()
+                    while (rs.next()) map[rs.getString(1)] = rs.getInt(2)
+                    map
+                }
+            }
+        }
+    }
 }

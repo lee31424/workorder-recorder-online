@@ -164,3 +164,16 @@ app/src/main/java/com/heating/repair/
 |---|---|
 | [workorder-recorder-offline](https://github.com/lee31424/workorder-recorder-offline) | **本仓库**：离线版，Android 单机，数据只存本地 |
 | [workorder-recorder-online](https://github.com/lee31424/workorder-recorder-online) | 在线版，多端 / 云端同步 |
+
+## 服务端（NAS 同步）
+
+代码在 [\server/\](server/)，Kotlin + Ktor + SQLite，Docker 一键部署：
+
+\\\ash
+cd server && echo 'ADMIN_TOKEN=你的密码' > .env && docker compose up -d --build
+\\\
+
+- 管理页：\http://<NAS>:18080/admin?token=<ADMIN_TOKEN>\（建账号、生成 6 位配对码 + 二维码）
+- 接口：\/v1/health\ \/v1/pair\ \/v1/changes\ \/v1/push\
+- 每日自动导出 JSON 备份到 \data/\，保留 30 份
+- 部署与公网反代（lucky + DDNS）见 [server/README.md](server/README.md)

@@ -1,0 +1,141 @@
+package com.heating.server
+
+import kotlinx.serialization.Serializable
+
+// ---------------- 同步实体 ----------------
+
+@Serializable
+data class TicketDto(
+    val id: String,
+    val community: String = "",
+    val building: String = "",
+    val unit: String = "",
+    val room: String = "",
+    val owner: String = "",
+    val phone: String = "",
+    val phone2: String = "",
+    val content: String = "",
+    val status: String = "未完成",
+    val contactNote: String = "",
+    val assignee: String = "",
+    val source: String = "PASTE",
+    val rawText: String = "",
+    val createdAt: Long = 0,
+    val updatedAt: Long = 0,
+    val completedAt: Long? = null,
+    val deletedAt: Long? = null,
+    val rev: Int = 1,
+    val deviceId: String = "",
+    val syncState: String = "SYNCED"
+)
+
+@Serializable
+data class HistoryDto(
+    val id: String,
+    val ticketId: String,
+    val action: String = "EDIT",
+    val detail: String = "",
+    val fieldName: String? = null,
+    val before: String? = null,
+    val after: String? = null,
+    val deviceId: String = "",
+    val createdAt: Long = 0
+)
+
+@Serializable
+data class CommunityDto(
+    val name: String,
+    val deletedAt: Long? = null,
+    val rev: Int = 1
+)
+
+// ---------------- 接口请求/响应 ----------------
+
+@Serializable
+data class HealthResponse(
+    val status: String = "ok",
+    val serverId: String,
+    val version: String,
+    val seq: Long
+)
+
+@Serializable
+data class PairRequest(
+    val code: String,
+    val deviceId: String,
+    val deviceName: String = ""
+)
+
+@Serializable
+data class PairResponse(
+    val token: String,
+    val accountId: String,
+    val accountName: String,
+    val serverId: String
+)
+
+@Serializable
+data class ChangesResponse(
+    val serverId: String,
+    val nextSeq: Long,
+    val hasMore: Boolean = false,
+    val tickets: List<TicketDto> = emptyList(),
+    val history: List<HistoryDto> = emptyList(),
+    val communities: List<CommunityDto> = emptyList()
+)
+
+@Serializable
+data class PushOp(
+    val opId: String,
+    val entity: String,
+    val id: String,
+    val baseRev: Int = 0,
+    val entityData: TicketDto? = null,
+    val history: List<HistoryDto> = emptyList(),
+    val community: CommunityDto? = null
+)
+
+@Serializable
+data class PushRequest(
+    val deviceId: String,
+    val ops: List<PushOp> = emptyList()
+)
+
+@Serializable
+data class PushResult(
+    val opId: String,
+    val status: String,             // applied | duplicate | conflict | error
+    val newRev: Int? = null,
+    val serverSeq: Long? = null,
+    val server: TicketDto? = null,
+    val fieldConflicts: List<String> = emptyList(),
+    val message: String? = null
+)
+
+@Serializable
+data class PushResponse(
+    val results: List<PushResult>,
+    val nextSeq: Long
+)
+
+@Serializable
+data class CreateAccountRequest(val name: String)
+
+@Serializable
+data class AccountResponse(val id: String, val name: String, val createdAt: Long)
+
+@Serializable
+data class PairCodeResponse(val code: String, val accountId: String, val expiresAt: Long)
+
+@Serializable
+data class ErrorResponse(val error: String)
+
+/** 每日备份导出文件 */
+@Serializable
+data class ExportDocument(
+    val exportedAt: Long,
+    val serverId: String,
+    val tickets: List<TicketDto>,
+    val history: List<HistoryDto>,
+    val communities: List<CommunityDto>
+)

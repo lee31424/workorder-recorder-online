@@ -1,0 +1,533 @@
+package com.heating.server
+
+import java.sql.Connection
+import java.sql.DriverManager
+import java.util.UUID
+import kotlin.random.Random
+
+/**
+ * SQLite 存储层。单文件库、WAL 模式，所有写操作串行化（synchronized）。
+ */
+class Db(private val path: String) {
+
+    init {
+        Class.forName("org.sqlite.JDBC")
+        connect().use { c ->
+            c.createStatement().use { st ->
+                st.execute("PRAGMA journal_mode=WAL")
+                st.execute("PRAGMA busy_timeout=5000")
+                st.execute(
+                    """CREATE TABLE IF NOT EXISTS meta (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    )"""
+                )
+                st.execute(
+                    """CREATE TABLE IF NOT EXISTS accounts (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        created_at INTEGER NOT NULL
+                    )"""
+                )
+                st.execute(
+                    """CREATE TABLE IF NOT EXISTS pair_codes (
+                        code TEXT PRIMARY KEY,
+                        account_id TEXT NOT NULL,
+                        expires_at INTEGER NOT NULL,
+                        used INTEGER NOT NULL DEFAULT 0
+                    )"""
+                )
+                st.execute(
+                    """CREATE TABLE IF NOT EXISTS tokens (
+                        token TEXT PRIMARY KEY,
+                        account_id TEXT NOT NULL,
+                        device_id TEXT NOT NULL,
+                        device_name TEXT NOT NULL DEFAULT '',
+                        created_at INTEGER NOT NULL
+                    )"""
+                )
+                st.execute(
+                    """CREATE TABLE IF NOT EXISTS tickets (
+                        id TEXT PRIMARY KEY,
+                        community TEXT NOT NULL DEFAULT '',
+                        building TEXT NOT NULL DEFAULT '',
+                        unit TEXT NOT NULL DEFAULT '',
+                        room TEXT NOT NULL DEFAULT '',
+                        owner TEXT NOT NULL DEFAULT '',
+                        phone TEXT NOT NULL DEFAULT '',
+                        phone2 TEXT NOT NULL DEFAULT '',
+                        content TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT '未完成',
+                        contact_note TEXT NOT NULL DEFAULT '',
+                        assignee TEXT NOT NULL DEFAULT '',
+                        source TEXT NOT NULL DEFAULT 'PASTE',
+                        raw_text TEXT NOT NULL DEFAULT '',
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL,
+                        completed_at INTEGER,
+                        deleted_at INTEGER,
+                        rev INTEGER NOT NULL DEFAULT 1,
+                        device_id TEXT NOT NULL,
+                        sync_state TEXT NOT NULL DEFAULT 'SYNCED'
+                    )"""
+                )
+                st.execute(
+                    """CREATE TABLE IF NOT EXISTS ticket_history (
+                        id TEXT PRIMARY KEY,
+                        ticket_id TEXT NOT NULL,
+                        action TEXT NOT NULL DEFAULT 'EDIT',
+                        detail TEXT NOT NULL DEFAULT '',
+                        field_name TEXT,
+                        before_val TEXT,
+                        after_val TEXT,
+                        device_id TEXT NOT NULL DEFAULT '',
+                        created_at INTEGER NOT NULL
+                    )"""
+                )
+                st.execute("CREATE INDEX IF NOT EXISTS idx_history_ticket ON ticket_history(ticket_id, created_at)")
+                st.execute(
+                    """CREATE TABLE IF NOT EXISTS communities (
+                        name TEXT PRIMARY KEY,
+                        deleted_at INTEGER,
+                        rev INTEGER NOT NULL DEFAULT 1
+                    )"""
+                )
+                st.execute(
+                    """CREATE TABLE IF NOT EXISTS change_seq (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        entity TEXT NOT NULL,
+                        entity_id TEXT NOT NULL,
+                        rev INTEGER NOT NULL,
+                        origin_device TEXT NOT NULL DEFAULT '',
+                        changed_at INTEGER NOT NULL
+                    )"""
+                )
+                st.execute(
+                    """CREATE TABLE IF NOT EXISTS op_log (
+                        op_id TEXT PRIMARY KEY,
+                        result TEXT NOT NULL,
+                        created_at INTEGER NOT NULL
+                    )"""
+                )
+            }
+        }
+    }
+
+    private fun connect(): Connection =
+        DriverManager.getConnection("jdbc:sqlite:$path").also { it.autoCommit = true }
+
+    // ---------------- meta ----------------
+
+    fun serverId(): String = synchronized(this) {
+        connect().use { c ->
+            c.prepareStatement("SELECT value FROM meta WHERE key='serverId'").use { ps ->
+                ps.executeQuery().use { rs ->
+                    if (rs.next()) return@synchronized rs.getString(1)
+                }
+            }
+            val id = "nas-" + UUID.randomUUID().toString().take(8)
+            c.prepareStatement("INSERT INTO meta(key,value) VALUES('serverId',?)").use { ps ->
+                ps.setString(1, id)
+                ps.executeUpdate()
+            }
+            id
+        }
+    }
+
+    fun currentSeq(): Long = synchronized(this) {
+        connect().use { c ->
+            c.createStatement().use { st ->
+                st.executeQuery("SELECT COALESCE(MAX(id),0) FROM change_seq").use { rs ->
+                    if (rs.next()) rs.getLong(1) else 0L
+                }
+            }
+        }
+    }
+
+    // ---------------- 账号与配对 ----------------
+
+    fun createAccount(name: String): AccountResponse = synchronized(this) {
+        val id = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        connect().use { c ->
+            c.prepareStatement("INSERT INTO accounts(id,name,created_at) VALUES(?,?,?)").use { ps ->
+                ps.setString(1, id)
+                ps.setString(2, name)
+                ps.setLong(3, now)
+                ps.executeUpdate()
+            }
+        }
+        AccountResponse(id, name, now)
+    }
+
+    fun listAccounts(): List<AccountResponse> = synchronized(this) {
+        connect().use { c ->
+            c.createStatement().use { st ->
+                st.executeQuery("SELECT id,name,created_at FROM accounts ORDER BY created_at").use { rs ->
+                    val list = mutableListOf<AccountResponse>()
+                    while (rs.next()) list += AccountResponse(rs.getString(1), rs.getString(2), rs.getLong(3))
+                    list
+                }
+            }
+        }
+    }
+
+    fun createPairCode(accountId: String): PairCodeResponse? = synchronized(this) {
+        connect().use { c ->
+            c.prepareStatement("SELECT 1 FROM accounts WHERE id=?").use { ps ->
+                ps.setString(1, accountId)
+                ps.executeQuery().use { rs -> if (!rs.next()) return@synchronized null }
+            }
+            var code: String
+            var tries = 0
+            do {
+                code = (100000 + Random.nextInt(900000)).toString()
+                tries++
+                val exists = c.prepareStatement("SELECT 1 FROM pair_codes WHERE code=?").use { ps ->
+                    ps.setString(1, code)
+                    ps.executeQuery().use { rs -> rs.next() }
+                }
+            } while (exists && tries < 20)
+
+            val expiresAt = System.currentTimeMillis() + 5 * 60 * 1000
+            c.prepareStatement("INSERT OR REPLACE INTO pair_codes(code,account_id,expires_at,used) VALUES(?,?,?,0)").use { ps ->
+                ps.setString(1, code)
+                ps.setString(2, accountId)
+                ps.setLong(3, expiresAt)
+                ps.executeUpdate()
+            }
+            PairCodeResponse(code, accountId, expiresAt)
+        }
+    }
+
+    fun consumePairCode(code: String, deviceId: String, deviceName: String): PairResponse? = synchronized(this) {
+        connect().use { c ->
+            val row = c.prepareStatement(
+                "SELECT account_id, expires_at, used FROM pair_codes WHERE code=?"
+            ).use { ps ->
+                ps.setString(1, code)
+                ps.executeQuery().use { rs ->
+                    if (!rs.next()) null
+                    else Triple(rs.getString(1), rs.getLong(2), rs.getInt(3))
+                }
+            } ?: return@synchronized null
+
+            val (accountId, expiresAt, used) = row
+            if (used != 0 || expiresAt < System.currentTimeMillis()) return@synchronized null
+
+            val name = c.prepareStatement("SELECT name FROM accounts WHERE id=?").use { ps ->
+                ps.setString(1, accountId)
+                ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else return@synchronized null }
+            }
+
+            c.prepareStatement("UPDATE pair_codes SET used=1 WHERE code=?").use { ps ->
+                ps.setString(1, code)
+                ps.executeUpdate()
+            }
+
+            val token = UUID.randomUUID().toString().replace("-", "") +
+                UUID.randomUUID().toString().replace("-", "")
+            c.prepareStatement(
+                "INSERT INTO tokens(token,account_id,device_id,device_name,created_at) VALUES(?,?,?,?,?)"
+            ).use { ps ->
+                ps.setString(1, token)
+                ps.setString(2, accountId)
+                ps.setString(3, deviceId)
+                ps.setString(4, deviceName)
+                ps.setLong(5, System.currentTimeMillis())
+                ps.executeUpdate()
+            }
+            PairResponse(token, accountId, name, serverId())
+        }
+    }
+
+    fun accountByToken(token: String): String? = synchronized(this) {
+        connect().use { c ->
+            c.prepareStatement("SELECT account_id FROM tokens WHERE token=?").use { ps ->
+                ps.setString(1, token)
+                ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
+            }
+        }
+    }
+
+    // ---------------- 拉取 ----------------
+
+    fun changes(since: Long, limit: Int): ChangesResponse = synchronized(this) {
+        connect().use { c ->
+            val rows = c.prepareStatement(
+                "SELECT id, entity, entity_id FROM change_seq WHERE id > ? ORDER BY id LIMIT ?"
+            ).use { ps ->
+                ps.setLong(1, since)
+                ps.setInt(2, limit)
+                ps.executeQuery().use { rs ->
+                    val list = mutableListOf<Triple<Long, String, String>>()
+                    while (rs.next()) list += Triple(rs.getLong(1), rs.getString(2), rs.getString(3))
+                    list
+                }
+            }
+
+            if (rows.isEmpty()) {
+                return@synchronized ChangesResponse(serverId(), since, false)
+            }
+
+            val nextSeq = rows.last().first
+            val tickets = mutableListOf<TicketDto>()
+            val history = mutableListOf<HistoryDto>()
+            val communities = mutableListOf<CommunityDto>()
+
+            for ((_, entity, entityId) in rows.reversed().distinctBy { it.second to it.third }) {
+                when (entity) {
+                    "ticket" -> readTicket(c, entityId)?.let { tickets += it }
+                    "history" -> readHistory(c, entityId)?.let { history += it }
+                    "community" -> readCommunity(c, entityId)?.let { communities += it }
+                }
+            }
+
+            val hasMore = c.createStatement().use { st ->
+                st.executeQuery("SELECT 1 FROM change_seq WHERE id > $nextSeq LIMIT 1").use { it.next() }
+            }
+            ChangesResponse(serverId(), nextSeq, hasMore, tickets, history, communities)
+        }
+    }
+
+    private fun readTicket(c: Connection, id: String): TicketDto? =
+        c.prepareStatement("SELECT * FROM tickets WHERE id=?").use { ps ->
+            ps.setString(1, id)
+            ps.executeQuery().use { rs ->
+                if (!rs.next()) null else TicketDto(
+                    id = rs.getString("id"),
+                    community = rs.getString("community"),
+                    building = rs.getString("building"),
+                    unit = rs.getString("unit"),
+                    room = rs.getString("room"),
+                    owner = rs.getString("owner"),
+                    phone = rs.getString("phone"),
+                    phone2 = rs.getString("phone2"),
+                    content = rs.getString("content"),
+                    status = rs.getString("status"),
+                    contactNote = rs.getString("contact_note"),
+                    assignee = rs.getString("assignee"),
+                    source = rs.getString("source"),
+                    rawText = rs.getString("raw_text"),
+                    createdAt = rs.getLong("created_at"),
+                    updatedAt = rs.getLong("updated_at"),
+                    completedAt = rs.getLong("completed_at").takeIf { !rs.wasNull() },
+                    deletedAt = rs.getLong("deleted_at").takeIf { !rs.wasNull() },
+                    rev = rs.getInt("rev"),
+                    deviceId = rs.getString("device_id"),
+                    syncState = rs.getString("sync_state")
+                )
+            }
+        }
+
+    private fun readHistory(c: Connection, id: String): HistoryDto? =
+        c.prepareStatement("SELECT * FROM ticket_history WHERE id=?").use { ps ->
+            ps.setString(1, id)
+            ps.executeQuery().use { rs ->
+                if (!rs.next()) null else HistoryDto(
+                    id = rs.getString("id"),
+                    ticketId = rs.getString("ticket_id"),
+                    action = rs.getString("action"),
+                    detail = rs.getString("detail"),
+                    fieldName = rs.getString("field_name"),
+                    before = rs.getString("before_val"),
+                    after = rs.getString("after_val"),
+                    deviceId = rs.getString("device_id"),
+                    createdAt = rs.getLong("created_at")
+                )
+            }
+        }
+
+    private fun readCommunity(c: Connection, name: String): CommunityDto? =
+        c.prepareStatement("SELECT name, deleted_at, rev FROM communities WHERE name=?").use { ps ->
+            ps.setString(1, name)
+            ps.executeQuery().use { rs ->
+                if (!rs.next()) null else CommunityDto(
+                    name = rs.getString(1),
+                    deletedAt = rs.getLong(2).takeIf { !rs.wasNull() },
+                    rev = rs.getInt(3)
+                )
+            }
+        }
+
+    // ---------------- 推送 ----------------
+
+    fun push(request: PushRequest, accountId: String): PushResponse = synchronized(this) {
+        val results = mutableListOf<PushResult>()
+        connect().use { c ->
+            for (op in request.ops) {
+                val already = c.prepareStatement("SELECT result FROM op_log WHERE op_id=?").use { ps ->
+                    ps.setString(1, op.opId)
+                    ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
+                }
+                if (already != null) {
+                    results += PushResult(opId = op.opId, status = "duplicate")
+                    continue
+                }
+
+                val result = when (op.entity) {
+                    "ticket" -> applyTicket(c, op, request.deviceId, accountId)
+                    "community" -> applyCommunity(c, op)
+                    else -> PushResult(op.opId, "error", message = "unknown entity: ${op.entity}")
+                }
+                c.prepareStatement("INSERT OR REPLACE INTO op_log(op_id,result,created_at) VALUES(?,?,?)").use { ps ->
+                    ps.setString(1, op.opId)
+                    ps.setString(2, result.status)
+                    ps.setLong(3, System.currentTimeMillis())
+                    ps.executeUpdate()
+                }
+                results += result
+            }
+            PushResponse(results, currentSeq())
+        }
+    }
+
+    private fun applyTicket(
+        c: Connection,
+        op: PushOp,
+        deviceId: String,
+        accountId: String
+    ): PushResult {
+        val incoming = op.entityData
+            ?: return PushResult(op.opId, "error", message = "entityData 为空")
+
+        val server = readTicket(c, op.id)
+        if (server != null && server.rev != op.baseRev) {
+            val changed = diffFields(server, incoming)
+            return PushResult(
+                opId = op.opId,
+                status = "conflict",
+                newRev = server.rev,
+                server = server,
+                fieldConflicts = changed
+            )
+        }
+
+        val newRev = (server?.rev ?: 0) + 1
+        val now = System.currentTimeMillis()
+        val stored = incoming.copy(
+            id = op.id,
+            rev = newRev,
+            deviceId = deviceId,
+            updatedAt = if (incoming.updatedAt > 0) incoming.updatedAt else now,
+            createdAt = if (incoming.createdAt > 0) incoming.createdAt else now,
+            syncState = "SYNCED"
+        )
+
+        c.prepareStatement(
+            """INSERT OR REPLACE INTO tickets
+               (id,community,building,unit,room,owner,phone,phone2,content,status,contact_note,
+                assignee,source,raw_text,created_at,updated_at,completed_at,deleted_at,rev,device_id,sync_state)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+        ).use { ps ->
+            ps.setString(1, stored.id)
+            ps.setString(2, stored.community)
+            ps.setString(3, stored.building)
+            ps.setString(4, stored.unit)
+            ps.setString(5, stored.room)
+            ps.setString(6, stored.owner)
+            ps.setString(7, stored.phone)
+            ps.setString(8, stored.phone2)
+            ps.setString(9, stored.content)
+            ps.setString(10, stored.status)
+            ps.setString(11, stored.contactNote)
+            ps.setString(12, stored.assignee)
+            ps.setString(13, stored.source)
+            ps.setString(14, stored.rawText)
+            ps.setLong(15, stored.createdAt)
+            ps.setLong(16, stored.updatedAt)
+            if (stored.completedAt == null) ps.setNull(17, java.sql.Types.INTEGER) else ps.setLong(17, stored.completedAt)
+            if (stored.deletedAt == null) ps.setNull(18, java.sql.Types.INTEGER) else ps.setLong(18, stored.deletedAt)
+            ps.setInt(19, stored.rev)
+            ps.setString(20, stored.deviceId)
+            ps.setString(21, stored.syncState)
+            ps.executeUpdate()
+        }
+
+        val seq = nextSeq(c, "ticket", stored.id, newRev, deviceId)
+
+        for (h in op.history) {
+            c.prepareStatement(
+                """INSERT OR IGNORE INTO ticket_history
+                   (id,ticket_id,action,detail,field_name,before_val,after_val,device_id,created_at)
+                   VALUES(?,?,?,?,?,?,?,?,?)"""
+            ).use { ps ->
+                ps.setString(1, h.id)
+                ps.setString(2, op.id)
+                ps.setString(3, h.action)
+                ps.setString(4, h.detail)
+                ps.setString(5, h.fieldName)
+                ps.setString(6, h.before)
+                ps.setString(7, h.after)
+                ps.setString(8, h.deviceId.ifBlank { deviceId })
+                ps.setLong(9, if (h.createdAt > 0) h.createdAt else now)
+                ps.executeUpdate()
+            }
+            nextSeq(c, "history", h.id, newRev, deviceId)
+        }
+
+        return PushResult(opId = op.opId, status = "applied", newRev = newRev, serverSeq = seq)
+    }
+
+    private fun applyCommunity(c: Connection, op: PushOp): PushResult {
+        val incoming = op.community
+            ?: return PushResult(op.opId, "error", message = "community 为空")
+        val existing = readCommunity(c, incoming.name)
+        if (existing != null && existing.rev != op.baseRev) {
+            return PushResult(
+                opId = op.opId,
+                status = "conflict",
+                newRev = existing.rev,
+                fieldConflicts = listOf("name", "deletedAt")
+            )
+        }
+        val newRev = (existing?.rev ?: 0) + 1
+        c.prepareStatement("INSERT OR REPLACE INTO communities(name,deleted_at,rev) VALUES(?,?,?)").use { ps ->
+            ps.setString(1, incoming.name)
+            if (incoming.deletedAt == null) ps.setNull(2, java.sql.Types.INTEGER) else ps.setLong(2, incoming.deletedAt)
+            ps.setInt(3, newRev)
+            ps.executeUpdate()
+        }
+        val seq = nextSeq(c, "community", incoming.name, newRev, "")
+        return PushResult(op.opId, "applied", newRev, seq)
+    }
+
+    private fun nextSeq(
+        c: Connection,
+        entity: String,
+        entityId: String,
+        rev: Int,
+        deviceId: String
+    ): Long {
+        c.prepareStatement(
+            "INSERT INTO change_seq(entity,entity_id,rev,origin_device,changed_at) VALUES(?,?,?,?,?)"
+        ).use { ps ->
+            ps.setString(1, entity)
+            ps.setString(2, entityId)
+            ps.setInt(3, rev)
+            ps.setString(4, deviceId)
+            ps.setLong(5, System.currentTimeMillis())
+            ps.executeUpdate()
+        }
+        return c.createStatement().use { st ->
+            st.executeQuery("SELECT last_insert_rowid()").use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+        }
+    }
+
+    private fun diffFields(server: TicketDto, incoming: TicketDto): List<String> {
+        val changed = mutableListOf<String>()
+        if (server.community != incoming.community) changed += "community"
+        if (server.building != incoming.building) changed += "building"
+        if (server.unit != incoming.unit) changed += "unit"
+        if (server.room != incoming.room) changed += "room"
+        if (server.owner != incoming.owner) changed += "owner"
+        if (server.phone != incoming.phone) changed += "phone"
+        if (server.phone2 != incoming.phone2) changed += "phone2"
+        if (server.content != incoming.content) changed += "content"
+        if (server.status != incoming.status) changed += "status"
+        if (server.contactNote != incoming.contactNote) changed += "contactNote"
+        if (server.assignee != incoming.assignee) changed += "assignee"
+        if (server.deletedAt != incoming.deletedAt) changed += "deletedAt"
+        return changed
+    }
+}

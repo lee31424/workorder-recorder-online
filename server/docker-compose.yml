@@ -1,0 +1,21 @@
+services:
+  sync:
+    build: .
+    container_name: heating-sync
+    restart: unless-stopped
+    ports:
+      # 只暴露给本机/反代用；公网请走 lucky 反代到本端口，不要直接映射公网
+      - "127.0.0.1:18080:8080"
+    environment:
+      PORT: "8080"
+      DB_PATH: /data/sync.db
+      EXPORT_DIR: /data
+      # 管理页密码，务必改掉；可在 NAS 的 .env 文件里设置
+      ADMIN_TOKEN: "${ADMIN_TOKEN:-CHANGE_ME}"
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/v1/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

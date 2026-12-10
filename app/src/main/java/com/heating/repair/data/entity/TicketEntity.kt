@@ -45,7 +45,9 @@ data class TicketEntity(
     val deletedAt: Long? = null,
     val rev: Int = 1,
     val deviceId: String = "",
-    val syncState: String = "LOCAL"
+    val syncState: String = "LOCAL",
+    /** 上次成功同步时的字段快照（JSON），用于三方合并 */
+    val syncedSnapshot: String = ""
 ) {
     /** 地址单行展示，如「桃李春风 3号楼 2单元 501」 */
     val addressText: String

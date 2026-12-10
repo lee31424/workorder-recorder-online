@@ -44,8 +44,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // 等窗口真正拿到焦点后再读剪贴板（Android 10+ 对后台读剪贴板有限制）
+        // 回前台：读剪贴板 + 后台同步一次
         window.decorView.post { checkClipboard() }
+        (applicationContext as HeatingApp).graph.syncInBackground()
     }
 
     override fun onNewIntent(intent: Intent) {

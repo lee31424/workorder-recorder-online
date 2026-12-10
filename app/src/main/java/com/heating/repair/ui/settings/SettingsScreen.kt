@@ -55,7 +55,8 @@ import java.util.Locale
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
-    onOpenCommunities: () -> Unit
+    onOpenCommunities: () -> Unit,
+    onOpenSync: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as HeatingApp
@@ -103,6 +104,32 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
         ) {
+            SectionLabel("多设备同步")
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenSync)
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("同步设置", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            text = if (app.graph.syncPrefs.state.value.paired)
+                                "已配对：${app.graph.syncPrefs.state.value.accountName}"
+                            else "未配对（当前为纯离线）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(Icons.Default.ArrowForward, contentDescription = null)
+                }
+            }
+
             SectionLabel("小区名单")
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant,

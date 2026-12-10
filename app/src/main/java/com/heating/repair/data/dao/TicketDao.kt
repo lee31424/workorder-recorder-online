@@ -70,7 +70,7 @@ interface HistoryDao {
     @Insert
     suspend fun insert(history: HistoryEntity)
 
-    @Insert
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(items: List<HistoryEntity>)
 
     @Query("DELETE FROM ticket_history")

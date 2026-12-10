@@ -14,6 +14,7 @@ import com.heating.repair.ui.imports.TicketImportScreen
 import com.heating.repair.ui.list.TicketListScreen
 import com.heating.repair.ui.settings.CommunitiesScreen
 import com.heating.repair.ui.settings.SettingsScreen
+import com.heating.repair.ui.sync.SyncScreen
 import com.heating.repair.ui.trash.TrashScreen
 
 object Routes {
@@ -23,6 +24,7 @@ object Routes {
     const val SETTINGS = "settings"
     const val COMMUNITIES = "communities"
     const val TRASH = "trash"
+    const val SYNC = "sync"
 
     fun importWithText(text: String): String = "import?text=" + Uri.encode(text)
     fun detail(id: String): String = "detail/$id"
@@ -80,7 +82,8 @@ fun AppNavHost(
         composable(Routes.SETTINGS) {
             SettingsScreen(
                 onBack = { navController.popBackStack() },
-                onOpenCommunities = { navController.navigate(Routes.COMMUNITIES) }
+                onOpenCommunities = { navController.navigate(Routes.COMMUNITIES) },
+                onOpenSync = { navController.navigate(Routes.SYNC) }
             )
         }
 
@@ -90,6 +93,10 @@ fun AppNavHost(
 
         composable(Routes.TRASH) {
             TrashScreen(onBack = { navController.popBackStack() })
+        }
+
+        composable(Routes.SYNC) {
+            SyncScreen(onBack = { navController.popBackStack() })
         }
     }
 

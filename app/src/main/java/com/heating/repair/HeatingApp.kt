@@ -7,6 +7,9 @@ import com.heating.repair.data.db.AppDatabase
 import com.heating.repair.data.repo.TicketRepository
 import com.heating.repair.data.settings.SettingsRepository
 import com.heating.repair.data.settings.ThemeController
+import com.heating.repair.data.sync.SyncApi
+import com.heating.repair.data.sync.SyncEngine
+import com.heating.repair.data.sync.SyncPrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,12 +29,38 @@ class AppGraph(context: Context) {
     )
     val settings: SettingsRepository = SettingsRepository(context)
     val theme: ThemeController = ThemeController(context)
+    val syncPrefs: SyncPrefs = SyncPrefs(context)
+    val syncApi: SyncApi = SyncApi()
+    val syncEngine: SyncEngine = SyncEngine(
+        repository = repository,
+        prefs = syncPrefs,
+        api = syncApi,
+        deviceId = deviceId,
+        deviceName = android.os.Build.MODEL ?: "Android"
+    )
 
     init {
         // 启动时清理回收站里超过保留期的工单
         applicationScope.launch {
             runCatching { repository.purgeExpiredTrash() }
         }
+        // 注册 15 分钟周期同步（WorkManager）
+        runCatching { com.heating.repair.data.sync.SyncWorker.schedule(context) }
+
+        // 启动时如果已配对就后台同步一次
+        applicationScope.launch {
+            runCatching {
+                if (syncPrefs.state.value.enabled && syncPrefs.state.value.paired) {
+                    syncEngine.syncNow()
+                }
+            }
+        }
+    }
+
+    /** 回前台时触发一次同步（不阻塞 UI） */
+    fun syncInBackground() {
+        if (!syncPrefs.state.value.enabled || !syncPrefs.state.value.paired) return
+        applicationScope.launch { runCatching { syncEngine.syncNow() } }
     }
 }
 

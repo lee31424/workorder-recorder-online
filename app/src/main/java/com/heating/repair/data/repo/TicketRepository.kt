@@ -44,7 +44,8 @@ class TicketRepository(
                 createdAt = if (it.createdAt == 0L) now else it.createdAt,
                 updatedAt = now,
                 rev = 1,
-                deviceId = deviceId
+                deviceId = deviceId,
+                syncState = SYNC_DIRTY
             )
         }
         ticketDao.upsertAll(prepared)
@@ -66,7 +67,12 @@ class TicketRepository(
         val changes = diff(original, edited)
         if (changes.isEmpty()) return
         val now = clock()
-        val saved = edited.copy(updatedAt = now, rev = original.rev + 1, deviceId = deviceId)
+        val saved = edited.copy(
+            updatedAt = now,
+            rev = original.rev + 1,
+            deviceId = deviceId,
+            syncState = SYNC_DIRTY
+        )
         ticketDao.upsert(saved)
         val histories = changes.map { change ->
             val action = when (change.field) {
@@ -106,7 +112,8 @@ class TicketRepository(
                 completedAt = completedAt,
                 updatedAt = now,
                 rev = ticket.rev + 1,
-                deviceId = deviceId
+                deviceId = deviceId,
+                syncState = SYNC_DIRTY
             )
         )
         historyDao.insert(
@@ -132,7 +139,8 @@ class TicketRepository(
                 contactNote = note,
                 updatedAt = now,
                 rev = ticket.rev + 1,
-                deviceId = deviceId
+                deviceId = deviceId,
+                syncState = SYNC_DIRTY
             )
         )
         historyDao.insert(
@@ -249,7 +257,38 @@ class TicketRepository(
         return result
     }
 
+    // ---------------- 同步支持 ----------------
+
+    suspend fun findRaw(id: String): TicketEntity? = ticketDao.findById(id)
+
+    /** 所有还没同步到服务端的工单（含已软删除的，删除也要传播） */
+    suspend fun pendingForSync(): List<TicketEntity> =
+        ticketDao.findAll().filter { it.syncState != SYNC_SYNCED }
+
+    suspend fun pendingCount(): Int =
+        ticketDao.findAll().count { it.syncState != SYNC_SYNCED }
+
+    suspend fun upsertRaw(ticket: TicketEntity) = ticketDao.upsert(ticket)
+
+    /** 推送成功后落库：更新版本号与快照，标记已同步 */
+    suspend fun markSynced(id: String, newRev: Int, snapshotJson: String) {
+        val ticket = ticketDao.findById(id) ?: return
+        ticketDao.upsert(
+            ticket.copy(
+                rev = newRev,
+                syncState = SYNC_SYNCED,
+                syncedSnapshot = snapshotJson
+            )
+        )
+    }
+
+    suspend fun insertRemoteHistory(items: List<HistoryEntity>) {
+        if (items.isNotEmpty()) historyDao.insertAll(items)
+    }
     companion object {
+        const val SYNC_LOCAL = "LOCAL"
+        const val SYNC_DIRTY = "DIRTY"
+        const val SYNC_SYNCED = "SYNCED"
         /** 回收站保留天数：2 周后自动永久删除 */
         const val TRASH_RETENTION_DAYS = 14
         private const val DAY_MILLIS = 24L * 60 * 60 * 1000

@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 纯离线应用：不申请 INTERNET / 存储 / 通讯录等任何权限。
-         拨号使用 ACTION_DIAL，导出使用 SAF，均无需权限。
-         不做任何系统备份（allowBackup=false）。 -->
+    <!-- 联网版：仅申请网络权限（同步用）；不申请存储 / 通讯录 / 电话权限 -->
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
         android:name=".HeatingApp"
         android:allowBackup="false"
+        android:usesCleartextTraffic="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher"

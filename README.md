@@ -7,11 +7,11 @@
 
 - 仓库：`lee31424/workorder-recorder-online`
 - 包名：`com.heating.repair`
-- 版本：1.2.0（versionCode 8）
+- 版本：1.2.1（versionCode 9）
 - 最低系统：Android 8.0（minSdk 26）
 - 权限：仅 `INTERNET`（同步用）；不申请存储 / 通讯录 / 电话权限
 
-> 联网功能状态：**开发中**。服务端代码见 [`server/`](server/)，协议见
+> 联网功能状态：**P2 双向同步已接入**（配对、推送、拉取、字段级冲突合并）。服务端代码见 [`server/`](server/)，协议见
 > [docs/sync-protocol.md](docs/sync-protocol.md)，决策记录见 [docs/network-decisions.md](docs/network-decisions.md)。
 
 ---
@@ -152,6 +152,8 @@ app/src/main/java/com/heating/repair/
 | 版本 | versionCode | 内容 |
 |---|---|---|
 | 1.1.1 | 7 | 仓库更名为 offline；README 增加在线版入口 |
+| 1.2.1 | 9 | 接入 NAS 双向同步：配对、增量拉取、批量推送、字段级三方合并、同步设置页 |
+| 1.2.0 | 8 | 联网版仓库基线 |
 | 1.1.0 | 6 | 正式版：最近删除支持批量删除；回收站 14 天自动清理 |
 | 1.0.5 | 5 | 移除开屏页；剪贴板改为每次回前台预读（格式判断 + 与上次比对）；版本号改为自动读取 |
 | 1.0.0 | 1 | 首个完整版本：离线工单、微信解析、状态/多选/最近删除/更早工单、深色模式、CSV 导出 |
@@ -177,3 +179,18 @@ cd server && echo 'ADMIN_TOKEN=你的密码' > .env && docker compose up -d --bu
 - 接口：\/v1/health\ \/v1/pair\ \/v1/changes\ \/v1/push\
 - 每日自动导出 JSON 备份到 \data/\，保留 30 份
 - 部署与公网反代（lucky + DDNS）见 [server/README.md](server/README.md)
+
+## 联网部署状态（2026-12-10 已上线）
+
+| 项 | 值 |
+|---|---|
+| NAS | 192.168.1.10（fnOS / Debian 12，Docker 28.5） |
+| 部署目录 | ~/heating-sync（pp/ 程序、data/ 数据库与每日导出） |
+| 容器 | heating-sync，端口 18080 -> 8080，estart: unless-stopped |
+| serverId | 
+as-e006717f |
+| 局域网地址 | http://192.168.1.10:18080 |
+| 公网地址 | https://nas.example.com（lucky 反代到 18080，待配置） |
+| 管理页 | http://<NAS>:18080/admin?token=<ADMIN_TOKEN> |
+
+App 端「设置 → 同步设置」填地址 + 6 位配对码即可。

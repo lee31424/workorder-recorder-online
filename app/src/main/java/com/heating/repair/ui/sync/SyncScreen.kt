@@ -1,0 +1,199 @@
+package com.heating.repair.ui.sync
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.heating.repair.HeatingApp
+import com.heating.repair.ui.components.SectionLabel
+import com.heating.repair.util.TimeFormat
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SyncScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val app = context.applicationContext as HeatingApp
+    val viewModel: SyncViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer {
+                SyncViewModel(app.graph.syncEngine, app.graph.syncPrefs, app.graph.repository)
+            }
+        }
+    )
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var baseUrl by remember(state.baseUrl) { mutableStateOf(state.baseUrl) }
+    var pairCode by remember { mutableStateOf("") }
+
+    LaunchedEffect(viewModel.message) {
+        viewModel.message?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.consumeMessage()
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("同步设置") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+                    }
+                }
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .padding(padding)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+        ) {
+            SectionLabel("同步开关")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("启用同步", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = "关闭后回到纯离线，数据只存本机",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = state.enabled, onCheckedChange = viewModel::setEnabled)
+            }
+
+            SectionLabel("服务器")
+            OutlinedTextField(
+                value = baseUrl,
+                onValueChange = {
+                    baseUrl = it
+                    viewModel.setBaseUrl(it)
+                },
+                label = { Text("NAS 地址") },
+                placeholder = { Text("https://nas.example.com") },
+                singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = KeyboardType.Uri
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (state.paired) {
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text("已配对：${state.accountName}", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "服务器 ${state.serverId} · 最后同步 ${
+                                TimeFormat.short(state.lastSyncAt).ifBlank { "从未" }
+                            }",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "待同步 ${viewModel.pendingCount} 条",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (state.lastError.isNotBlank()) {
+                            Text(
+                                text = "上次错误：${state.lastError}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = viewModel::syncNow, enabled = !viewModel.busy) {
+                        Text(if (viewModel.busy) "同步中…" else "立即同步")
+                    }
+                    TextButton(onClick = viewModel::unpair) { Text("解除配对") }
+                }
+            } else {
+                SectionLabel("配对")
+                OutlinedTextField(
+                    value = pairCode,
+                    onValueChange = { pairCode = it.filter(Char::isDigit).take(6) },
+                    label = { Text("6 位配对码") },
+                    singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = KeyboardType.Number
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = { viewModel.pair(baseUrl, pairCode) },
+                    enabled = !viewModel.busy
+                ) {
+                    Text(if (viewModel.busy) "配对中…" else "配对")
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "配对码在 NAS 管理页生成：http://<NAS>:18080/admin?token=<ADMIN_TOKEN>，5 分钟内有效",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            SectionLabel("说明")
+            Text(
+                text = "· 同步是后台增量交换，断网也能照常建单改单\n" +
+                    "· 两台设备改同一条工单的不同字段会自动合并\n" +
+                    "· 删除会同步到其他设备，回收站仍保留 14 天",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}

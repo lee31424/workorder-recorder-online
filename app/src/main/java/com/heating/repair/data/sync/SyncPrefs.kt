@@ -1,0 +1,91 @@
+package com.heating.repair.data.sync
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+/** 同步配置与状态（本地保存） */
+class SyncPrefs(context: Context) {
+
+    private val prefs = context.getSharedPreferences("sync_prefs", Context.MODE_PRIVATE)
+
+    private val _state = MutableStateFlow(load())
+    val state: StateFlow<SyncState> = _state
+
+    data class SyncState(
+        val enabled: Boolean = false,
+        val baseUrl: String = "",
+        val token: String = "",
+        val accountName: String = "",
+        val serverId: String = "",
+        val lastSeq: Long = 0,
+        val lastSyncAt: Long = 0,
+        val lastError: String = ""
+    ) {
+        val paired: Boolean get() = token.isNotBlank() && baseUrl.isNotBlank()
+    }
+
+    private fun load(): SyncState = SyncState(
+        enabled = prefs.getBoolean(KEY_ENABLED, false),
+        baseUrl = prefs.getString(KEY_BASE_URL, "").orEmpty(),
+        token = prefs.getString(KEY_TOKEN, "").orEmpty(),
+        accountName = prefs.getString(KEY_ACCOUNT, "").orEmpty(),
+        serverId = prefs.getString(KEY_SERVER_ID, "").orEmpty(),
+        lastSeq = prefs.getLong(KEY_LAST_SEQ, 0L),
+        lastSyncAt = prefs.getLong(KEY_LAST_SYNC, 0L),
+        lastError = prefs.getString(KEY_ERROR, "").orEmpty()
+    )
+
+    fun setEnabled(enabled: Boolean) = update { it.copy(enabled = enabled) }
+
+    fun setBaseUrl(url: String) = update { it.copy(baseUrl = url.trim().trimEnd('/')) }
+
+    fun savePair(baseUrl: String, token: String, accountName: String, serverId: String) =
+        update {
+            it.copy(
+                enabled = true,
+                baseUrl = baseUrl.trim().trimEnd('/'),
+                token = token,
+                accountName = accountName,
+                serverId = serverId,
+                lastError = ""
+            )
+        }
+
+    fun setLastSeq(seq: Long) = update { it.copy(lastSeq = seq) }
+
+    fun markSynced(at: Long = System.currentTimeMillis()) =
+        update { it.copy(lastSyncAt = at, lastError = "") }
+
+    fun setError(message: String) = update { it.copy(lastError = message) }
+
+    fun unpair() = update {
+        it.copy(enabled = false, token = "", accountName = "", serverId = "", lastSeq = 0, lastError = "")
+    }
+
+    private fun update(transform: (SyncState) -> SyncState) {
+        val next = transform(_state.value)
+        prefs.edit()
+            .putBoolean(KEY_ENABLED, next.enabled)
+            .putString(KEY_BASE_URL, next.baseUrl)
+            .putString(KEY_TOKEN, next.token)
+            .putString(KEY_ACCOUNT, next.accountName)
+            .putString(KEY_SERVER_ID, next.serverId)
+            .putLong(KEY_LAST_SEQ, next.lastSeq)
+            .putLong(KEY_LAST_SYNC, next.lastSyncAt)
+            .putString(KEY_ERROR, next.lastError)
+            .apply()
+        _state.value = next
+    }
+
+    private companion object {
+        const val KEY_ENABLED = "enabled"
+        const val KEY_BASE_URL = "base_url"
+        const val KEY_TOKEN = "token"
+        const val KEY_ACCOUNT = "account"
+        const val KEY_SERVER_ID = "server_id"
+        const val KEY_LAST_SEQ = "last_seq"
+        const val KEY_LAST_SYNC = "last_sync_at"
+        const val KEY_ERROR = "last_error"
+    }
+}

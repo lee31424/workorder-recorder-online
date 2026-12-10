@@ -7,7 +7,7 @@
 
 - 仓库：`lee31424/workorder-recorder-online`
 - 包名：`com.heating.repair.online`（与离线版 `com.heating.repair` 并存，互不覆盖）
-- 版本：1.2.3（versionCode 11）
+- 版本：1.2.4（versionCode 12）
 - 最低系统：Android 8.0（minSdk 26）
 - 权限：仅 `INTERNET`（同步用）；不申请存储 / 通讯录 / 电话权限
 
@@ -152,6 +152,7 @@ app/src/main/java/com/heating/repair/
 | 版本 | versionCode | 内容 |
 |---|---|---|
 | 1.1.1 | 7 | 仓库更名为 offline；README 增加在线版入口 |
+| 1.2.4 | 12 | 首页默认页签由「全部」改为「未完成」 |
 | 1.2.3 | 11 | 地址只填 IP 时自动补 :18080 端口（修复「failed to connect :80」），地址栏加提示 |
 | 1.2.2 | 10 | 联网版改为独立包名 com.heating.repair.online、应用名「工单助手联网版」，可与离线版共存 |
 | 1.2.1 | 9 | 接入 NAS 双向同步：配对、增量拉取、批量推送、字段级三方合并、同步设置页 |

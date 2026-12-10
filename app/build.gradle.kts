@@ -17,8 +17,8 @@ android {
         applicationId = "com.heating.repair.online"
         minSdk = 26
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.2.4"
+        versionCode = 11
+        versionName = "1.2.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

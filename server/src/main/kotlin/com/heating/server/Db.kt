@@ -109,6 +109,27 @@ class Db(private val path: String) {
                         created_at INTEGER NOT NULL
                     )"""
                 )
+                // 操作人 + 设备绑定（取代配对码）
+                st.execute(
+                    """CREATE TABLE IF NOT EXISTS operators (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL UNIQUE,
+                        created_at INTEGER NOT NULL
+                    )"""
+                )
+                st.execute(
+                    """CREATE TABLE IF NOT EXISTS devices (
+                        device_id TEXT PRIMARY KEY,
+                        operator_id TEXT NOT NULL,
+                        device_name TEXT NOT NULL DEFAULT '',
+                        bound_at INTEGER NOT NULL,
+                        last_seen INTEGER NOT NULL
+                    )"""
+                )
+                // 历史记录增加操作人列（老库自动补）
+                runCatching {
+                    st.execute("ALTER TABLE ticket_history ADD COLUMN operator TEXT NOT NULL DEFAULT ''")
+                }
             }
         }
     }
@@ -327,6 +348,7 @@ class Db(private val path: String) {
                 if (!rs.next()) null else HistoryDto(
                     id = rs.getString("id"),
                     ticketId = rs.getString("ticket_id"),
+                    operator = runCatching { rs.getString("operator") }.getOrNull().orEmpty(),
                     action = rs.getString("action"),
                     detail = rs.getString("detail"),
                     fieldName = rs.getString("field_name"),
@@ -449,18 +471,19 @@ class Db(private val path: String) {
         for (h in op.history) {
             c.prepareStatement(
                 """INSERT OR IGNORE INTO ticket_history
-                   (id,ticket_id,action,detail,field_name,before_val,after_val,device_id,created_at)
-                   VALUES(?,?,?,?,?,?,?,?,?)"""
+                   (id,ticket_id,operator,action,detail,field_name,before_val,after_val,device_id,created_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)"""
             ).use { ps ->
                 ps.setString(1, h.id)
                 ps.setString(2, op.id)
-                ps.setString(3, h.action)
-                ps.setString(4, h.detail)
-                ps.setString(5, h.fieldName)
-                ps.setString(6, h.before)
-                ps.setString(7, h.after)
-                ps.setString(8, h.deviceId.ifBlank { deviceId })
-                ps.setLong(9, if (h.createdAt > 0) h.createdAt else now)
+                ps.setString(3, h.operator)
+                ps.setString(4, h.action)
+                ps.setString(5, h.detail)
+                ps.setString(6, h.fieldName)
+                ps.setString(7, h.before)
+                ps.setString(8, h.after)
+                ps.setString(9, h.deviceId.ifBlank { deviceId })
+                ps.setLong(10, if (h.createdAt > 0) h.createdAt else now)
                 ps.executeUpdate()
             }
             nextSeq(c, "history", h.id, newRev, deviceId)
@@ -529,5 +552,144 @@ class Db(private val path: String) {
         if (server.assignee != incoming.assignee) changed += "assignee"
         if (server.deletedAt != incoming.deletedAt) changed += "deletedAt"
         return changed
+    }
+
+    // ---------------- 操作人绑定（取代配对码） ----------------
+
+    fun bind(request: BindRequest): BindResponse = synchronized(this) {
+        val name = request.operatorName.trim()
+        require(name.isNotEmpty()) { "操作人不能为空" }
+        val now = System.currentTimeMillis()
+        connect().use { c ->
+            val operatorId = c.prepareStatement("SELECT id FROM operators WHERE name=?").use { ps ->
+                ps.setString(1, name)
+                ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
+            } ?: run {
+                val id = UUID.randomUUID().toString()
+                c.prepareStatement("INSERT INTO operators(id,name,created_at) VALUES(?,?,?)").use { ps ->
+                    ps.setString(1, id); ps.setString(2, name); ps.setLong(3, now); ps.executeUpdate()
+                }
+                id
+            }
+
+            // 同一台机器码：允许换操作人（覆盖绑定）
+            c.prepareStatement(
+                """INSERT INTO devices(device_id,operator_id,device_name,bound_at,last_seen)
+                   VALUES(?,?,?,?,?)
+                   ON CONFLICT(device_id) DO UPDATE SET
+                     operator_id=excluded.operator_id,
+                     device_name=excluded.device_name,
+                     last_seen=excluded.last_seen"""
+            ).use { ps ->
+                ps.setString(1, request.deviceId)
+                ps.setString(2, operatorId)
+                ps.setString(3, request.deviceName)
+                ps.setLong(4, now)
+                ps.setLong(5, now)
+                ps.executeUpdate()
+            }
+
+            val token = UUID.randomUUID().toString().replace("-", "") +
+                UUID.randomUUID().toString().replace("-", "")
+            c.prepareStatement(
+                "INSERT INTO tokens(token,account_id,device_id,device_name,created_at) VALUES(?,?,?,?,?)"
+            ).use { ps ->
+                ps.setString(1, token)
+                ps.setString(2, operatorId)
+                ps.setString(3, request.deviceId)
+                ps.setString(4, request.deviceName)
+                ps.setLong(5, now)
+                ps.executeUpdate()
+            }
+            BindResponse(token, operatorId, name, serverId())
+        }
+    }
+
+    /** token -> 操作人（并刷新设备最后在线时间） */
+    fun operatorByToken(token: String): OperatorDto? = synchronized(this) {
+        connect().use { c ->
+            val row = c.prepareStatement("SELECT account_id, device_id FROM tokens WHERE token=?").use { ps ->
+                ps.setString(1, token)
+                ps.executeQuery().use { rs ->
+                    if (!rs.next()) null else rs.getString(1) to rs.getString(2)
+                }
+            } ?: return@synchronized null
+            val (operatorId, deviceId) = row
+            c.prepareStatement("UPDATE devices SET last_seen=? WHERE device_id=?").use { ps ->
+                ps.setLong(1, System.currentTimeMillis()); ps.setString(2, deviceId); ps.executeUpdate()
+            }
+            val name = c.prepareStatement("SELECT name, created_at FROM operators WHERE id=?").use { ps ->
+                ps.setString(1, operatorId)
+                ps.executeQuery().use { rs ->
+                    if (rs.next()) rs.getString(1) to rs.getLong(2) else null
+                }
+            } ?: return@synchronized null
+            OperatorDto(operatorId, name.first, name.second)
+        }
+    }
+
+    fun listOperators(): List<OperatorDto> = synchronized(this) {
+        connect().use { c ->
+            val devices = mutableMapOf<String, MutableList<DeviceDto>>()
+            c.createStatement().use { st ->
+                st.executeQuery(
+                    """SELECT d.device_id, d.device_name, d.operator_id, d.bound_at, d.last_seen, o.name
+                       FROM devices d JOIN operators o ON o.id = d.operator_id
+                       ORDER BY d.last_seen DESC"""
+                ).use { rs ->
+                    while (rs.next()) {
+                        val opId = rs.getString("operator_id")
+                        devices.getOrPut(opId) { mutableListOf() } += DeviceDto(
+                            deviceId = rs.getString("device_id"),
+                            deviceName = rs.getString("device_name"),
+                            operatorName = rs.getString("name"),
+                            boundAt = rs.getLong("bound_at"),
+                            lastSeen = rs.getLong("last_seen")
+                        )
+                    }
+                }
+            }
+            c.createStatement().use { st ->
+                st.executeQuery("SELECT id, name, created_at FROM operators ORDER BY created_at").use { rs ->
+                    val list = mutableListOf<OperatorDto>()
+                    while (rs.next()) {
+                        val id = rs.getString(1)
+                        list += OperatorDto(id, rs.getString(2), rs.getLong(3), devices[id].orEmpty())
+                    }
+                    list
+                }
+            }
+        }
+    }
+
+    fun unbindDevice(deviceId: String) = synchronized(this) {
+        connect().use { c ->
+            c.prepareStatement("DELETE FROM devices WHERE device_id=?").use { ps ->
+                ps.setString(1, deviceId); ps.executeUpdate()
+            }
+            c.prepareStatement("DELETE FROM tokens WHERE device_id=?").use { ps ->
+                ps.setString(1, deviceId); ps.executeUpdate()
+            }
+        }
+        Unit
+    }
+
+    // ---------------- 管理密码（可在后台自行修改） ----------------
+
+    fun adminPasswordRecord(): String? = synchronized(this) {
+        connect().use { c ->
+            c.prepareStatement("SELECT value FROM meta WHERE key='adminPassword'").use { ps ->
+                ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
+            }
+        }
+    }
+
+    fun setAdminPassword(salt: String, hash: String) = synchronized(this) {
+        connect().use { c ->
+            c.prepareStatement("INSERT OR REPLACE INTO meta(key,value) VALUES('adminPassword',?)").use { ps ->
+                ps.setString(1, "$salt:$hash"); ps.executeUpdate()
+            }
+        }
+        Unit
     }
 }

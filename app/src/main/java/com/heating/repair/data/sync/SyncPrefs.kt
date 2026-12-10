@@ -16,7 +16,7 @@ class SyncPrefs(context: Context) {
         val enabled: Boolean = false,
         val baseUrl: String = "",
         val token: String = "",
-        val accountName: String = "",
+        val operatorName: String = "",
         val serverId: String = "",
         val lastSeq: Long = 0,
         val lastSyncAt: Long = 0,
@@ -29,7 +29,7 @@ class SyncPrefs(context: Context) {
         enabled = prefs.getBoolean(KEY_ENABLED, false),
         baseUrl = prefs.getString(KEY_BASE_URL, "").orEmpty(),
         token = prefs.getString(KEY_TOKEN, "").orEmpty(),
-        accountName = prefs.getString(KEY_ACCOUNT, "").orEmpty(),
+        operatorName = prefs.getString(KEY_OPERATOR, "").orEmpty(),
         serverId = prefs.getString(KEY_SERVER_ID, "").orEmpty(),
         lastSeq = prefs.getLong(KEY_LAST_SEQ, 0L),
         lastSyncAt = prefs.getLong(KEY_LAST_SYNC, 0L),
@@ -40,13 +40,14 @@ class SyncPrefs(context: Context) {
 
     fun setBaseUrl(url: String) = update { it.copy(baseUrl = url.trim().trimEnd('/')) }
 
-    fun savePair(baseUrl: String, token: String, accountName: String, serverId: String) =
+    /** 绑定成功：记住操作人 + 机器码（deviceId 已在本地持久化） */
+    fun saveBind(baseUrl: String, token: String, operatorName: String, serverId: String) =
         update {
             it.copy(
                 enabled = true,
                 baseUrl = baseUrl.trim().trimEnd('/'),
                 token = token,
-                accountName = accountName,
+                operatorName = operatorName,
                 serverId = serverId,
                 lastError = ""
             )
@@ -60,7 +61,7 @@ class SyncPrefs(context: Context) {
     fun setError(message: String) = update { it.copy(lastError = message) }
 
     fun unpair() = update {
-        it.copy(enabled = false, token = "", accountName = "", serverId = "", lastSeq = 0, lastError = "")
+        it.copy(enabled = false, token = "", operatorName = "", serverId = "", lastSeq = 0, lastError = "")
     }
 
     private fun update(transform: (SyncState) -> SyncState) {
@@ -69,7 +70,7 @@ class SyncPrefs(context: Context) {
             .putBoolean(KEY_ENABLED, next.enabled)
             .putString(KEY_BASE_URL, next.baseUrl)
             .putString(KEY_TOKEN, next.token)
-            .putString(KEY_ACCOUNT, next.accountName)
+            .putString(KEY_OPERATOR, next.operatorName)
             .putString(KEY_SERVER_ID, next.serverId)
             .putLong(KEY_LAST_SEQ, next.lastSeq)
             .putLong(KEY_LAST_SYNC, next.lastSyncAt)
@@ -82,7 +83,7 @@ class SyncPrefs(context: Context) {
         const val KEY_ENABLED = "enabled"
         const val KEY_BASE_URL = "base_url"
         const val KEY_TOKEN = "token"
-        const val KEY_ACCOUNT = "account"
+        const val KEY_OPERATOR = "operator"
         const val KEY_SERVER_ID = "server_id"
         const val KEY_LAST_SEQ = "last_seq"
         const val KEY_LAST_SYNC = "last_sync_at"

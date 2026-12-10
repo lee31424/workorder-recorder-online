@@ -40,20 +40,21 @@ class SyncViewModel(
         prefs.setBaseUrl(url)
     }
 
-    fun pair(baseUrl: String, code: String) {
+    /** 绑定操作人（取代配对码）：手动填姓名即可 */
+    fun bind(baseUrl: String, operatorName: String) {
         if (baseUrl.isBlank()) {
             message = "先填写 NAS 地址"
             return
         }
-        if (code.isBlank()) {
-            message = "先填写 6 位配对码"
+        if (operatorName.isBlank()) {
+            message = "先填写操作人姓名"
             return
         }
         busy = true
         viewModelScope.launch {
-            engine.pair(baseUrl, code)
-                .onSuccess { message = "配对成功：${it.accountName}" }
-                .onFailure { message = "配对失败：${it.message}" }
+            engine.bind(baseUrl, operatorName)
+                .onSuccess { message = "绑定成功：${it.operatorName}" }
+                .onFailure { message = "绑定失败：${it.message}" }
             busy = false
             refreshPending()
         }
@@ -61,7 +62,7 @@ class SyncViewModel(
 
     fun syncNow() {
         if (!prefs.state.value.paired) {
-            message = "还没配对，先填地址和配对码"
+            message = "还没绑定，先填地址和操作人"
             return
         }
         busy = true
@@ -76,7 +77,7 @@ class SyncViewModel(
 
     fun unpair() {
         prefs.unpair()
-        message = "已解除配对，回到纯离线"
+        message = "已解除绑定，回到纯离线"
         refreshPending()
     }
 

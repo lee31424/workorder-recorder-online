@@ -29,17 +29,23 @@ class SyncApi {
         method = "GET"
     ).mapCatching { json.decodeFromString(HealthResponse.serializer(), it) }
 
-    suspend fun pair(baseUrl: String, code: String, deviceId: String, deviceName: String): Result<PairResponse> {
+    /** 绑定操作人（取代配对码）：只上报操作人姓名 + 机器码 */
+    suspend fun bind(
+        baseUrl: String,
+        operatorName: String,
+        deviceId: String,
+        deviceName: String
+    ): Result<BindResponse> {
         val payload = json.encodeToString(
-            PairRequest.serializer(),
-            PairRequest(code = code.trim(), deviceId = deviceId, deviceName = deviceName)
+            BindRequest.serializer(),
+            BindRequest(operatorName = operatorName.trim(), deviceId = deviceId, deviceName = deviceName)
         )
         return request(
-            url = "${normalize(baseUrl)}/v1/pair",
+            url = "${normalize(baseUrl)}/v1/bind",
             token = null,
             body = payload,
             method = "POST"
-        ).mapCatching { json.decodeFromString(PairResponse.serializer(), it) }
+        ).mapCatching { json.decodeFromString(BindResponse.serializer(), it) }
     }
 
     suspend fun changes(baseUrl: String, token: String, since: Long, limit: Int = 500): Result<ChangesResponse> =

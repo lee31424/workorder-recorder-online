@@ -33,6 +33,7 @@ data class TicketDto(
 data class HistoryDto(
     val id: String,
     val ticketId: String,
+    val operator: String = "",
     val action: String = "EDIT",
     val detail: String = "",
     val fieldName: String? = null,
@@ -50,10 +51,18 @@ data class CommunityDto(
 )
 
 @Serializable
-data class PairRequest(
-    val code: String,
+data class BindRequest(
+    val operatorName: String,
     val deviceId: String,
     val deviceName: String = ""
+)
+
+@Serializable
+data class BindResponse(
+    val token: String,
+    val operatorId: String,
+    val operatorName: String,
+    val serverId: String
 )
 
 @Serializable

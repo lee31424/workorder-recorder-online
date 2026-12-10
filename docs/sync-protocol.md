@@ -43,7 +43,7 @@
 配对流程：
 
 1. 手机扫码/输入 NAS 地址 + 一次性配对码（NAS 端生成，5 分钟有效）
-2. `POST /v1/pair` → 返回 `deviceToken` + `serverId`
+2. `POST /v1/bind（操作人绑定，取代配对码）` → 返回 `deviceToken` + `serverId`
 3. 手机保存 token（EncryptedSharedPreferences）
 
 ---
@@ -177,7 +177,7 @@ POST /v1/push
 
 | 接口 | 用途 |
 |---|---|
-| `POST /v1/pair` | 设备配对，换 token |
+| `POST /v1/bind（操作人绑定，取代配对码）` | 设备配对，换 token |
 | `GET /v1/health` | 探活，客户端判断 NAS 是否可达 |
 | `POST /v1/communities` | 小区名单增删（小流量，可走 push 的 entity） |
 

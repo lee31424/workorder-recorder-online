@@ -75,4 +75,10 @@ interface HistoryDao {
 
     @Query("DELETE FROM ticket_history")
     suspend fun deleteAll()
+
+    @Query("SELECT * FROM ticket_history WHERE synced = 0 ORDER BY createdAt ASC")
+    suspend fun pendingSync(): List<HistoryEntity>
+
+    @Query("UPDATE ticket_history SET synced = 1 WHERE id IN (:ids)")
+    suspend fun markSynced(ids: List<String>)
 }

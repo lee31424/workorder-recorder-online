@@ -36,10 +36,12 @@ class SyncEngine(
         )
     }
 
-    suspend fun pair(baseUrl: String, code: String): Result<SyncPrefs.SyncState> {
-        val response = api.pair(baseUrl, code, deviceId, deviceName)
+    /** 绑定操作人：手动输入姓名 + 本机机器码，服务端记住对应关系 */
+    suspend fun bind(baseUrl: String, operatorName: String): Result<SyncPrefs.SyncState> {
+        if (operatorName.isBlank()) return Result.failure(IllegalArgumentException("请填写操作人姓名"))
+        val response = api.bind(baseUrl, operatorName, deviceId, deviceName)
             .getOrElse { return Result.failure(it) }
-        prefs.savePair(baseUrl, response.token, response.accountName, response.serverId)
+        prefs.saveBind(baseUrl, response.token, response.operatorName, response.serverId)
         return Result.success(prefs.state.value)
     }
 
@@ -67,6 +69,7 @@ class SyncEngine(
     private suspend fun pushPending(baseUrl: String, token: String): SyncReport {
         val pending = repository.pendingForSync()
         if (pending.isEmpty()) return SyncReport()
+        val pendingHistory = repository.pendingHistory().groupBy { it.ticketId }
 
         var pushed = 0
         var conflicts = 0
@@ -79,8 +82,10 @@ class SyncEngine(
                 entity = "ticket",
                 id = ticket.id,
                 baseRev = baseRev,
-                entityData = ticket.toDto()
+                entityData = ticket.toDto(),
+                history = (pendingHistory[ticket.id] ?: emptyList()).map { it.toDto() }
             )
+            val historyIds = (pendingHistory[ticket.id] ?: emptyList()).map { it.id }
             val response = api.push(baseUrl, token, PushRequest(deviceId, listOf(op)))
                 .getOrElse { throw it }
 
@@ -88,9 +93,13 @@ class SyncEngine(
             when (result.status) {
                 "applied" -> {
                     repository.markSynced(ticket.id, result.newRev ?: (ticket.rev), snapshotJson(ticket))
+                    repository.markHistorySynced(historyIds)
                     pushed++
                 }
-                "duplicate" -> skipped++
+                "duplicate" -> {
+                    repository.markHistorySynced(historyIds)
+                    skipped++
+                }
                 "conflict" -> {
                     conflicts++
                     val server = result.server
@@ -333,9 +342,22 @@ internal fun TicketDto.toEntity(syncState: String): TicketEntity = TicketEntity(
     syncedSnapshot = ""
 )
 
+internal fun HistoryEntity.toDto(): HistoryDto = HistoryDto(
+    id = id,
+    ticketId = ticketId,
+    operator = operator,
+    action = action,
+    detail = detail,
+    fieldName = fieldName,
+    before = before,
+    after = after,
+    deviceId = deviceId,
+    createdAt = createdAt
+)
 internal fun HistoryDto.toEntity(): HistoryEntity = HistoryEntity(
     id = id,
     ticketId = ticketId,
+    operator = operator,
     action = action,
     detail = detail,
     fieldName = fieldName,

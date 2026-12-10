@@ -7,7 +7,7 @@
 
 - 仓库：`lee31424/workorder-recorder-online`
 - 包名：`com.heating.repair.online`（与离线版 `com.heating.repair` 并存，互不覆盖）
-- 版本：1.2.4（versionCode 12）
+- 版本：1.3.0（versionCode 13）
 - 最低系统：Android 8.0（minSdk 26）
 - 权限：仅 `INTERNET`（同步用）；不申请存储 / 通讯录 / 电话权限
 
@@ -229,3 +229,22 @@ App 端「设置 → 同步设置」填地址 + 6 位配对码即可。
 - 证书：ZeroSSL ACME（DNS-01 / 阿里云），一张证书同时覆盖 `nas.example.com` 与 `sync.example.com`，有效期至 2027-03-10
 - DDNS：lucky 动态域名任务已修复 IPv6 探测源（原内置接口 `v6.66666.host` / `6.ipw.cn` 已失效），改为 `v6.ident.me`、`api6.ipify.org`、`ipv6.icanhazip.com`，`nas` 与 `work` 两个 AAAA 记录随前缀自动更新
 - 验证：`curl https://sync.example.com/v1/health` → `{"status":"ok","serverId":"SERVER_ID","version":"1.2.0"}`
+
+## 认证模型：操作人绑定（1.3.0 起，取消配对码）
+
+**旧流程（已废弃）**：管理页生成 6 位配对码 → App 输入配对码换取 token。
+
+**新流程**：
+
+1. App「设置 → 同步设置」填 NAS 地址
+2. 手动输入**操作人姓名**（例如「操作人A」）
+3. 点「绑定」→ App 把 `操作人 + 机器码(deviceId) + 设备名` 上报 `/v1/bind`
+4. 后台记住这条对应关系并下发 token，之后自动同步
+
+**后台（`http://<NAS>:18080/admin?token=<口令>`）**：
+
+- 查看已绑定设备：操作人 / 设备名 / 机器码 / 最后在线
+- 解绑设备（同时作废该设备 token）
+- **修改管理口令**（改完旧口令立即失效）
+
+**操作历史**：每条历史记录都带「操作人」，详情页历史行显示为 `操作人 · 动作 · 明细`，历史随工单一起同步到服务端，其他设备也能看到是谁改的。

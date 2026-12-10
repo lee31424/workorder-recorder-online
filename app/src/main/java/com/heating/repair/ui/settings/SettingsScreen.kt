@@ -120,8 +120,8 @@ fun SettingsScreen(
                         Text("同步设置", style = MaterialTheme.typography.bodyLarge)
                         Text(
                             text = if (app.graph.syncPrefs.state.value.paired)
-                                "已配对：${app.graph.syncPrefs.state.value.accountName}"
-                            else "未配对（当前为纯离线）",
+                                "操作人：${app.graph.syncPrefs.state.value.operatorName}"
+                            else "未绑定（当前为纯离线）",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -17,6 +17,7 @@ class TicketRepository(
     private val ticketDao: TicketDao,
     private val historyDao: HistoryDao,
     private val deviceId: String,
+    private val operatorProvider: () -> String = { "" },
     private val clock: () -> Long = System::currentTimeMillis
 ) {
 
@@ -58,7 +59,7 @@ class TicketRepository(
                 createdAt = now
             )
         }
-        historyDao.insertAll(histories)
+        insertHistoryAll(histories)
         return prepared.size
     }
 
@@ -95,7 +96,7 @@ class TicketRepository(
                 createdAt = now
             )
         }
-        historyDao.insertAll(histories)
+        insertHistoryAll(histories)
     }
 
     suspend fun setStatus(id: String, status: TicketStatus) {
@@ -116,7 +117,7 @@ class TicketRepository(
                 syncState = SYNC_DIRTY
             )
         )
-        historyDao.insert(
+        insertHistory(
             HistoryEntity(
                 ticketId = id,
                 action = HistoryAction.STATUS.name,
@@ -143,7 +144,7 @@ class TicketRepository(
                 syncState = SYNC_DIRTY
             )
         )
-        historyDao.insert(
+        insertHistory(
             HistoryEntity(
                 ticketId = id,
                 action = HistoryAction.NOTE.name,
@@ -159,7 +160,7 @@ class TicketRepository(
 
     /** 拨号动作留痕（不计入工单 rev） */
     suspend fun logCall(id: String) {
-        historyDao.insert(
+        insertHistory(
             HistoryEntity(
                 ticketId = id,
                 action = HistoryAction.CONTACT.name,
@@ -174,7 +175,7 @@ class TicketRepository(
         val ticket = ticketDao.findById(id) ?: return
         val now = clock()
         ticketDao.softDelete(id, now)
-        historyDao.insert(
+        insertHistory(
             HistoryEntity(
                 ticketId = id,
                 action = HistoryAction.DELETE.name,
@@ -191,7 +192,7 @@ class TicketRepository(
         val ticket = ticketDao.findById(id) ?: return
         val now = clock()
         ticketDao.restore(id, now)
-        historyDao.insert(
+        insertHistory(
             HistoryEntity(
                 ticketId = id,
                 action = HistoryAction.RESTORE.name,
@@ -208,7 +209,7 @@ class TicketRepository(
     suspend fun hardDelete(id: String) {
         val ticket = ticketDao.findById(id) ?: return
         ticketDao.deleteById(id)
-        historyDao.insert(
+        insertHistory(
             HistoryEntity(
                 ticketId = id,
                 action = HistoryAction.DELETE.name,
@@ -283,8 +284,23 @@ class TicketRepository(
     }
 
     suspend fun insertRemoteHistory(items: List<HistoryEntity>) {
-        if (items.isNotEmpty()) historyDao.insertAll(items)
+        if (items.isNotEmpty()) historyDao.insertAll(items.map { it.copy(synced = true) })
     }
+    suspend fun pendingHistory(): List<HistoryEntity> = historyDao.pendingSync()
+
+    suspend fun markHistorySynced(ids: List<String>) {
+        if (ids.isNotEmpty()) historyDao.markSynced(ids)
+    }
+    /** 所有历史记录统一补「操作人」 */
+    private suspend fun insertHistory(item: HistoryEntity) {
+        historyDao.insert(item.copy(operator = operatorProvider()))
+    }
+
+    private suspend fun insertHistoryAll(items: List<HistoryEntity>) {
+        val op = operatorProvider()
+        historyDao.insertAll(items.map { it.copy(operator = op) })
+    }
+
     companion object {
         const val SYNC_LOCAL = "LOCAL"
         const val SYNC_DIRTY = "DIRTY"

@@ -61,7 +61,7 @@ fun SyncScreen(onBack: () -> Unit) {
     val snackbarHostState = remember { SnackbarHostState() }
 
     var baseUrl by remember(state.baseUrl) { mutableStateOf(state.baseUrl) }
-    var pairCode by remember { mutableStateOf("") }
+    var operatorName by remember { mutableStateOf(state.operatorName) }
 
     LaunchedEffect(viewModel.message) {
         viewModel.message?.let {
@@ -128,7 +128,7 @@ fun SyncScreen(onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(Modifier.padding(14.dp)) {
-                        Text("已配对：${state.accountName}", style = MaterialTheme.typography.bodyMedium)
+                        Text("操作人：${state.operatorName}", style = MaterialTheme.typography.bodyMedium)
                         Text(
                             text = "服务器 ${state.serverId} · 最后同步 ${
                                 TimeFormat.short(state.lastSyncAt).ifBlank { "从未" }
@@ -156,30 +156,28 @@ fun SyncScreen(onBack: () -> Unit) {
                     Button(onClick = viewModel::syncNow, enabled = !viewModel.busy) {
                         Text(if (viewModel.busy) "同步中…" else "立即同步")
                     }
-                    TextButton(onClick = viewModel::unpair) { Text("解除配对") }
+                    TextButton(onClick = viewModel::unpair) { Text("解除绑定") }
                 }
             } else {
-                SectionLabel("配对")
+                SectionLabel("操作人")
                 OutlinedTextField(
-                    value = pairCode,
-                    onValueChange = { pairCode = it.filter(Char::isDigit).take(6) },
-                    label = { Text("6 位配对码") },
+                    value = operatorName,
+                    onValueChange = { operatorName = it },
+                    label = { Text("操作人姓名") },
+                    placeholder = { Text("例如：操作人A") },
                     singleLine = true,
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                        keyboardType = KeyboardType.Number
-                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
                 Button(
-                    onClick = { viewModel.pair(baseUrl, pairCode) },
+                    onClick = { viewModel.bind(baseUrl, operatorName) },
                     enabled = !viewModel.busy
                 ) {
-                    Text(if (viewModel.busy) "配对中…" else "配对")
+                    Text(if (viewModel.busy) "绑定中…" else "绑定")
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "配对码在 NAS 管理页生成：http://<NAS>:18080/admin?token=<ADMIN_TOKEN>，5 分钟内有效",
+                    text = "绑定后这台手机会记住操作人，工单历史里会显示是谁改的。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

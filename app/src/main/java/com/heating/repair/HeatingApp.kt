@@ -22,14 +22,15 @@ class AppGraph(context: Context) {
 
     val database: AppDatabase = AppDatabase.get(context)
     val deviceId: String = DeviceIdentity.getOrCreate(context)
+    val syncPrefs: SyncPrefs = SyncPrefs(context)
     val repository: TicketRepository = TicketRepository(
         ticketDao = database.ticketDao(),
         historyDao = database.historyDao(),
-        deviceId = deviceId
+        deviceId = deviceId,
+        operatorProvider = { syncPrefs.state.value.operatorName }
     )
     val settings: SettingsRepository = SettingsRepository(context)
     val theme: ThemeController = ThemeController(context)
-    val syncPrefs: SyncPrefs = SyncPrefs(context)
     val syncApi: SyncApi = SyncApi()
     val syncEngine: SyncEngine = SyncEngine(
         repository = repository,

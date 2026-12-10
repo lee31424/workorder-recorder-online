@@ -33,6 +33,7 @@ data class TicketDto(
 data class HistoryDto(
     val id: String,
     val ticketId: String,
+    val operator: String = "",
     val action: String = "EDIT",
     val detail: String = "",
     val fieldName: String? = null,
@@ -138,4 +139,38 @@ data class ExportDocument(
     val tickets: List<TicketDto>,
     val history: List<HistoryDto>,
     val communities: List<CommunityDto>
+)
+
+// ---------------- 操作人绑定（取代配对码） ----------------
+
+@Serializable
+data class BindRequest(
+    val operatorName: String,
+    val deviceId: String,
+    val deviceName: String = ""
+)
+
+@Serializable
+data class BindResponse(
+    val token: String,
+    val operatorId: String,
+    val operatorName: String,
+    val serverId: String
+)
+
+@Serializable
+data class DeviceDto(
+    val deviceId: String,
+    val deviceName: String,
+    val operatorName: String,
+    val boundAt: Long,
+    val lastSeen: Long
+)
+
+@Serializable
+data class OperatorDto(
+    val id: String,
+    val name: String,
+    val createdAt: Long,
+    val devices: List<DeviceDto> = emptyList()
 )

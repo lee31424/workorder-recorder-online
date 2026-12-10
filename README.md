@@ -218,3 +218,14 @@ App 端「设置 → 同步设置」填地址 + 6 位配对码即可。
 3. 不要用 `-no-window` 无头启动，DSH 面板会看不到画面；用 `android_boot` 或正常窗口启动。
 
 面板显示「请求被拒绝（仅限本机可信浏览器）」：请用 `http://127.0.0.1:<端口>` 打开，不要用局域网 IP 或域名访问。
+
+## 公网访问配置（已上线，2026-12-10）
+
+| 域名 | 反代目标 | 用途 |
+|---|---|---|
+| `sync.example.com` | `http://192.168.1.10:18080` | **工单助手同步服务**（App 填这个） |
+| `nas.example.com` | `http://192.168.1.10:3912` | 飞牛 fnOS 面板（保持原样，未改动） |
+
+- 证书：ZeroSSL ACME（DNS-01 / 阿里云），一张证书同时覆盖 `nas.example.com` 与 `sync.example.com`，有效期至 2027-03-10
+- DDNS：lucky 动态域名任务已修复 IPv6 探测源（原内置接口 `v6.66666.host` / `6.ipw.cn` 已失效），改为 `v6.ident.me`、`api6.ipify.org`、`ipv6.icanhazip.com`，`nas` 与 `work` 两个 AAAA 记录随前缀自动更新
+- 验证：`curl https://sync.example.com/v1/health` → `{"status":"ok","serverId":"SERVER_ID","version":"1.2.0"}`

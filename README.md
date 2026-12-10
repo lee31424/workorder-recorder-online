@@ -1,17 +1,18 @@
-# 工单助手 · 离线版 (Work Order Recorder — Offline)
+# 工单助手 · 联网版 (Work Order Recorder — Online)
 
-> **本仓库 = 离线版**：Android 单机运行，不需要网络、不需要账号，数据只存在手机上。
->
-> **在线版（多端 / 云端同步）**：请移步 → <https://github.com/lee31424/workorder-recorder-online>
+> **该软件还有离线版**（纯单机、零权限、数据只存手机），请移步：
+> <https://github.com/lee31424/workorder-recorder-offline>
 
-完全离线、单机运行的安卓工单工具。从微信群复制/分享一段报修文本 → 自动解析成多条工单 → 人工确认修改 → 保存追踪。
+联网版 = 离线版的全部功能 + **NAS 多设备同步**（账号、实时共享、字段级冲突合并、断网可用）。
 
-- 仓库：`lee31424/workorder-recorder-offline`
+- 仓库：`lee31424/workorder-recorder-online`
 - 包名：`com.heating.repair`
-- 版本：1.1.1（versionCode 7，正式版）
+- 版本：1.2.0（versionCode 8）
 - 最低系统：Android 8.0（minSdk 26）
-- **零权限**：不申请网络 / 存储 / 通讯录 / 电话权限
-- **不做任何备份**（`allowBackup=false`，无备份恢复功能）
+- 权限：仅 `INTERNET`（同步用）；不申请存储 / 通讯录 / 电话权限
+
+> 联网功能状态：**开发中**。服务端代码见 [`server/`](server/)，协议见
+> [docs/sync-protocol.md](docs/sync-protocol.md)，决策记录见 [docs/network-decisions.md](docs/network-decisions.md)。
 
 ---
 

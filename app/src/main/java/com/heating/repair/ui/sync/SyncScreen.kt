@@ -35,6 +35,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -62,6 +67,8 @@ fun SyncScreen(onBack: () -> Unit) {
 
     var baseUrl by remember(state.baseUrl) { mutableStateOf(state.baseUrl) }
     var operatorName by remember { mutableStateOf(state.operatorName) }
+    var editingOperator by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
 
     LaunchedEffect(viewModel.message) {
         viewModel.message?.let {
@@ -87,6 +94,7 @@ fun SyncScreen(onBack: () -> Unit) {
             modifier = Modifier
                 .padding(padding)
                 .fillMaxSize()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
         ) {
@@ -157,8 +165,14 @@ fun SyncScreen(onBack: () -> Unit) {
                         Text(if (viewModel.busy) "同步中…" else "立即同步")
                     }
                     TextButton(onClick = viewModel::unpair) { Text("解除绑定") }
+                    TextButton(onClick = {
+                        operatorName = state.operatorName
+                        editingOperator = true
+                    }) { Text("更换操作人") }
                 }
-            } else {
+            }
+
+            if (!state.paired || editingOperator) {
                 SectionLabel("操作人")
                 OutlinedTextField(
                     value = operatorName,
@@ -166,6 +180,10 @@ fun SyncScreen(onBack: () -> Unit) {
                     label = { Text("操作人姓名") },
                     placeholder = { Text("例如：操作人A") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        focusManager.clearFocus()
+                    }),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
@@ -173,7 +191,13 @@ fun SyncScreen(onBack: () -> Unit) {
                     onClick = { viewModel.bind(baseUrl, operatorName) },
                     enabled = !viewModel.busy
                 ) {
-                    Text(if (viewModel.busy) "绑定中…" else "绑定")
+                    Text(
+                        when {
+                            viewModel.busy -> "绑定中…"
+                            state.paired -> "保存并重新绑定"
+                            else -> "绑定"
+                        }
+                    )
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(

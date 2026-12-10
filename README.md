@@ -7,7 +7,7 @@
 
 - 仓库：`lee31424/workorder-recorder-online`
 - 包名：`com.heating.repair.online`（与离线版 `com.heating.repair` 并存，互不覆盖）
-- 版本：1.3.0（versionCode 13）
+- 版本：1.3.1（versionCode 14）
 - 最低系统：Android 8.0（minSdk 26）
 - 权限：仅 `INTERNET`（同步用）；不申请存储 / 通讯录 / 电话权限
 

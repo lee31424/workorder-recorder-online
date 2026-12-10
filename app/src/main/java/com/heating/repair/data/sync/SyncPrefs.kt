@@ -22,14 +22,16 @@ class SyncPrefs(context: Context) {
         val lastSyncAt: Long = 0,
         val lastError: String = ""
     ) {
-        val paired: Boolean get() = token.isNotBlank() && baseUrl.isNotBlank()
+        val paired: Boolean get() = token.isNotBlank() && baseUrl.isNotBlank() && operatorName.isNotBlank()
     }
 
     private fun load(): SyncState = SyncState(
         enabled = prefs.getBoolean(KEY_ENABLED, false),
         baseUrl = prefs.getString(KEY_BASE_URL, "").orEmpty(),
         token = prefs.getString(KEY_TOKEN, "").orEmpty(),
-        operatorName = prefs.getString(KEY_OPERATOR, "").orEmpty(),
+        operatorName = prefs.getString(KEY_OPERATOR, "")
+            .orEmpty()
+            .ifBlank { prefs.getString("account", "").orEmpty() },
         serverId = prefs.getString(KEY_SERVER_ID, "").orEmpty(),
         lastSeq = prefs.getLong(KEY_LAST_SEQ, 0L),
         lastSyncAt = prefs.getLong(KEY_LAST_SYNC, 0L),

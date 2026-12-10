@@ -7,7 +7,7 @@
 
 - 仓库：`lee31424/workorder-recorder-online`
 - 包名：`com.heating.repair.online`（与离线版 `com.heating.repair` 并存，互不覆盖）
-- 版本：1.4.1（versionCode 16）
+- 版本：1.4.2（versionCode 17）
 - 最低系统：Android 8.0（minSdk 26）
 - 权限：仅 `INTERNET`（同步用）；不申请存储 / 通讯录 / 电话权限
 
@@ -171,31 +171,30 @@ app/src/main/java/com/heating/repair/
 
 ## 服务端（NAS 同步）
 
-代码在 [\server/\](server/)，Kotlin + Ktor + SQLite，Docker 一键部署：
+代码在 [server/](server/)，Kotlin + Ktor + SQLite，Docker 一键部署：
 
-\\\ash
-cd server && echo 'ADMIN_TOKEN=你的密码' > .env && docker compose up -d --build
-\\\
+```bash
+cd server && echo 'ADMIN_TOKEN=换成你自己的管理口令' > .env && docker compose up -d --build
+```
 
-- 管理页：\http://<NAS>:18080/admin?token=<ADMIN_TOKEN>\（建账号、生成 6 位配对码 + 二维码）
-- 接口：\/v1/health\ \/v1/pair\ \/v1/changes\ \/v1/push\
-- 每日自动导出 JSON 备份到 \data/\，保留 30 份
+- 管理页：`http://<NAS地址>:18080/admin?token=<ADMIN_TOKEN>`
+- 接口：`/v1/health` `/v1/bind` `/v1/changes` `/v1/push` `/v1/wait` `/v1/ticket/{id}`
+- 每日自动导出 JSON 备份到 `data/`，保留 30 份
 - 部署与公网反代（lucky + DDNS）见 [server/README.md](server/README.md)
 
-## 联网部署状态（2026-12-10 已上线）
+## 联网部署状态（已上线）
 
 | 项 | 值 |
 |---|---|
-| NAS | 192.168.1.10（fnOS / Debian 12，Docker 28.5） |
-| 部署目录 | ~/heating-sync（pp/ 程序、data/ 数据库与每日导出） |
-| 容器 | heating-sync，端口 18080 -> 8080，estart: unless-stopped |
-| serverId | 
-as-e006717f |
-| 局域网地址 | http://192.168.1.10:18080 |
-| 公网地址 | https://nas.example.com（lucky 反代到 18080，待配置） |
-| 管理页 | http://<NAS>:18080/admin?token=<ADMIN_TOKEN> |
+| NAS | `<NAS 局域网 IP>`（fnOS / Debian 12，Docker） |
+| 部署目录 | `~/heating-sync`（`app/` 程序、`data/` 数据库与每日导出） |
+| 容器 | `heating-sync`，端口 `18080 -> 8080` |
+| serverId | `<SERVER_ID>` |
+| 局域网地址 | `http://<NAS 局域网 IP>:18080` |
+| 公网地址 | `https://sync.example.com`（反代到 `18080`） |
+| 管理页 | `http://<NAS 局域网 IP>:18080/admin?token=<ADMIN_TOKEN>` |
 
-App 端「设置 → 同步设置」填地址 + 6 位配对码即可。
+App 端「设置 → 同步设置」填地址 + **操作人姓名** 即可绑定（无需配对码）。
 
 ## 常见问题：模拟器黑屏 / 缺少 Qt6 DLL
 
@@ -227,8 +226,8 @@ App 端「设置 → 同步设置」填地址 + 6 位配对码即可。
 | `nas.example.com` | `http://192.168.1.10:3912` | 飞牛 fnOS 面板（保持原样，未改动） |
 
 - 证书：ZeroSSL ACME（DNS-01 / 阿里云），一张证书同时覆盖 `nas.example.com` 与 `sync.example.com`，有效期至 2027-03-10
-- DDNS：lucky 动态域名任务已修复 IPv6 探测源（原内置接口 `v6.66666.host` / `6.ipw.cn` 已失效），改为 `v6.ident.me`、`api6.ipify.org`、`ipv6.icanhazip.com`，`nas` 与 `work` 两个 AAAA 记录随前缀自动更新
-- 验证：`curl https://sync.example.com/v1/health` → `{"status":"ok","serverId":"SERVER_ID","version":"1.2.0"}`
+- DDNS：lucky 动态域名任务使用可用的 IPv6 探测源（`v6.ident.me`、`api6.ipify.org`、`ipv6.icanhazip.com`），`nas` 与 `sync` 两条 AAAA 记录随前缀自动更新
+- 验证：`curl https://sync.example.com/v1/health` → `{"status":"ok","serverId":"<SERVER_ID>","version":"1.4.0"}`
 
 ## 认证模型：操作人绑定（1.3.0 起，取消配对码）
 

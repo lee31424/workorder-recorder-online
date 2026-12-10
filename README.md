@@ -194,3 +194,25 @@ as-e006717f |
 | 管理页 | http://<NAS>:18080/admin?token=<ADMIN_TOKEN> |
 
 App 端「设置 → 同步设置」填地址 + 6 位配对码即可。
+
+## 常见问题：模拟器黑屏 / 缺少 Qt6 DLL
+
+现象：`qemu-system-x86_64.exe - 系统错误`，提示找不到 `Qt6GuiAndroidEmu.dll`、`libandroid-emu-tracing.dll` 等。
+
+原因：模拟器 DLL 位于 `sdk\emulator\lib64`（Qt 在 `lib64\qt\lib`），如果启动上下文没把这几个目录带进 PATH，qemu 子进程就找不到依赖。
+
+处理：
+
+1. 重装模拟器包（修复缺失文件）
+   ```bash
+   android --sdk="H:\Program Files\android\sdk" sdk install emulator
+   ```
+   若提示已安装，先把 `sdk\emulator` 移走再装。
+2. 把这两个目录加入系统 PATH（已在本机配置）：
+   ```
+   H:\Program Files\android\sdk\emulator\lib64
+   H:\Program Files\android\sdk\emulator\lib64\qt\lib
+   ```
+3. 不要用 `-no-window` 无头启动，DSH 面板会看不到画面；用 `android_boot` 或正常窗口启动。
+
+面板显示「请求被拒绝（仅限本机可信浏览器）」：请用 `http://127.0.0.1:<端口>` 打开，不要用局域网 IP 或域名访问。

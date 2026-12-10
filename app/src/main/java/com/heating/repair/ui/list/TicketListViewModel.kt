@@ -27,7 +27,7 @@ enum class TicketFilter(val label: String) {
 
 data class TicketListUiState(
     val items: List<TicketEntity> = emptyList(),
-    val filter: TicketFilter = TicketFilter.UNDONE,
+    val filter: TicketFilter = TicketFilter.ALL,
     val query: String = "",
     val community: String? = null,
     val communities: List<String> = emptyList(),
@@ -41,7 +41,7 @@ class TicketListViewModel(private val repository: TicketRepository) : ViewModel(
 
     private val query = MutableStateFlow("")
     /** 默认打开「未完成」页签 */
-    private val filter = MutableStateFlow(TicketFilter.UNDONE)
+    private val filter = MutableStateFlow(TicketFilter.ALL)
     private val communityFilter = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<TicketListUiState> = combine(

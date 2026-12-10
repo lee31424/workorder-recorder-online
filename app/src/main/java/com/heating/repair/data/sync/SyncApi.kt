@@ -85,9 +85,5 @@ class SyncApi {
         }
     }
 
-    private fun normalize(baseUrl: String): String {
-        val trimmed = baseUrl.trim().trimEnd('/')
-        return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed
-        else "http://$trimmed"
-    }
+    private fun normalize(baseUrl: String): String = normalizeSyncUrl(baseUrl)
 }

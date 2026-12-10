@@ -111,7 +111,8 @@ fun SyncScreen(onBack: () -> Unit) {
                     viewModel.setBaseUrl(it)
                 },
                 label = { Text("NAS 地址") },
-                placeholder = { Text("https://nas.example.com") },
+                placeholder = { Text("192.168.1.10 或 https://你的域名") },
+                supportingText = { Text("局域网填 IP（自动用 18080 端口）；公网填 https://域名") },
                 singleLine = true,
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                     keyboardType = KeyboardType.Uri

@@ -45,20 +45,30 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+        startLiveSync()
     }
 
-    /** 前台准实时同步：长轮询服务端，一有变更立刻拉取 */
+    /** 前台准实时同步：长轮询服务端，一有变更立刻拉取；只允许一份，重复启动会堆积请求 */
+    private var liveSyncStarted = false
+
     private fun startLiveSync() {
+        if (liveSyncStarted) return
+        liveSyncStarted = true
         val graph = (applicationContext as HeatingApp).graph
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 while (isActive) {
-                    val changed = runCatching { graph.syncEngine.waitForChange(25) }.getOrDefault(false)
-                    if (changed) {
-                        runCatching { graph.syncEngine.syncNow() }
-                    } else {
-                        kotlinx.coroutines.delay(1500)
+                    // 未绑定同步时直接睡一会儿，不发无意义的请求
+                    val state = graph.syncPrefs.state.value
+                    if (!state.enabled || !state.paired) {
+                        kotlinx.coroutines.delay(5_000)
+                        continue
                     }
+                    val changed = runCatching { graph.syncEngine.waitForChange(15) }
+                        .getOrDefault(false)
+                    runCatching { if (changed) graph.syncEngine.syncNow() }
+                    // 服务端有并发上限时会立即返回，这里退避一下避免空转
+                    kotlinx.coroutines.delay(2_000)
                 }
             }
         }
@@ -69,8 +79,9 @@ class MainActivity : ComponentActivity() {
         // 回前台：读剪贴板 + 后台同步一次
         window.decorView.post { checkClipboard() }
         (applicationContext as HeatingApp).graph.syncInBackground()
-        startLiveSync()
     }
+
+
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)

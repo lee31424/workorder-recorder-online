@@ -7,6 +7,9 @@ import com.heating.repair.data.entity.TicketEntity
 import com.heating.repair.model.HistoryAction
 import com.heating.repair.model.TicketSource
 import com.heating.repair.model.TicketStatus
+import com.heating.repair.model.VisitResult
+import com.heating.repair.util.TextClean
+import com.heating.repair.util.VisitTime
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -41,6 +44,9 @@ class TicketRepository(
         val now = clock()
         val prepared = tickets.map {
             it.copy(
+                contactNote = TextClean.note(it.contactNote),
+                resultNote = TextClean.note(it.resultNote),
+                content = TextClean.trimOnly(it.content),
                 source = source.name,
                 createdAt = if (it.createdAt == 0L) now else it.createdAt,
                 updatedAt = now,
@@ -65,10 +71,15 @@ class TicketRepository(
 
     /** 详情页保存：按字段 diff 写历史 */
     suspend fun saveEdits(original: TicketEntity, edited: TicketEntity) {
-        val changes = diff(original, edited)
+        val cleaned = edited.copy(
+            contactNote = TextClean.note(edited.contactNote),
+            resultNote = TextClean.note(edited.resultNote),
+            content = TextClean.trimOnly(edited.content)
+        )
+        val changes = diff(original, cleaned)
         if (changes.isEmpty()) return
         val now = clock()
-        val saved = edited.copy(
+        val saved = cleaned.copy(
             updatedAt = now,
             rev = original.rev + 1,
             deviceId = deviceId,
@@ -133,11 +144,12 @@ class TicketRepository(
 
     suspend fun setContactNote(id: String, note: String) {
         val ticket = ticketDao.findById(id) ?: return
-        if (ticket.contactNote == note) return
+        val cleanNote = TextClean.note(note)
+        if (ticket.contactNote == cleanNote) return
         val now = clock()
         ticketDao.upsert(
             ticket.copy(
-                contactNote = note,
+                contactNote = cleanNote,
                 updatedAt = now,
                 rev = ticket.rev + 1,
                 deviceId = deviceId,
@@ -148,14 +160,108 @@ class TicketRepository(
             HistoryEntity(
                 ticketId = id,
                 action = HistoryAction.NOTE.name,
-                detail = "联系备注：${note.ifBlank { "（清空）" }}",
+                detail = "联系备注：${cleanNote.ifBlank { "（清空）" }}",
                 fieldName = FIELD_CONTACT_NOTE,
                 before = ticket.contactNote,
-                after = note,
+                after = cleanNote,
                 deviceId = deviceId,
                 createdAt = now
             )
         )
+    }
+
+    /** 重复工单查询：返回匹配到的已有工单（按创建时间倒序） */
+    suspend fun findDuplicates(candidate: TicketEntity): List<TicketEntity> =
+        ticketDao.findDuplicates(
+            phone = candidate.phone,
+            community = candidate.community,
+            building = candidate.building,
+            unit = candidate.unit,
+            room = candidate.room,
+            content = candidate.content
+        )
+
+    /** 设置上门时间（null 表示清空） */
+    suspend fun setVisitAt(id: String, visitAt: Long?) {
+        val ticket = ticketDao.findById(id) ?: return
+        if (ticket.visitAt == visitAt) return
+        val now = clock()
+        ticketDao.upsert(
+            ticket.copy(
+                visitAt = visitAt,
+                updatedAt = now,
+                rev = ticket.rev + 1,
+                deviceId = deviceId,
+                syncState = SYNC_DIRTY
+            )
+        )
+        insertHistory(
+            HistoryEntity(
+                ticketId = id,
+                action = HistoryAction.EDIT.name,
+                detail = "上门时间：${VisitTime.label(visitAt).ifBlank { "（清空）" }}",
+                fieldName = FIELD_VISIT_AT,
+                before = VisitTime.label(ticket.visitAt),
+                after = VisitTime.label(visitAt),
+                deviceId = deviceId,
+                createdAt = now
+            )
+        )
+    }
+
+    /**
+     * 标记完成并记录处理结果。
+     * result 为空时不做任何事（界面强制要求选择）。
+     */
+    suspend fun completeWithResult(id: String, result: VisitResult, note: String = "") {
+        val ticket = ticketDao.findById(id) ?: return
+        val now = clock()
+        val cleanNote = TextClean.note(note)
+        val wasDone = ticket.status.isDone
+        ticketDao.upsert(
+            ticket.copy(
+                status = TicketStatus.DONE,
+                completedAt = ticket.completedAt ?: now,
+                resultType = result,
+                resultNote = cleanNote,
+                updatedAt = now,
+                rev = ticket.rev + 1,
+                deviceId = deviceId,
+                syncState = SYNC_DIRTY
+            )
+        )
+        val resultText = if (result == VisitResult.CUSTOM) {
+            cleanNote.ifBlank { result.label }
+        } else {
+            result.label
+        }
+        if (!wasDone) {
+            insertHistory(
+                HistoryEntity(
+                    ticketId = id,
+                    action = HistoryAction.STATUS.name,
+                    detail = "状态：${ticket.status.label} → ${TicketStatus.DONE.label}；处理结果：$resultText",
+                    fieldName = FIELD_STATUS,
+                    before = ticket.status.label,
+                    after = TicketStatus.DONE.label,
+                    deviceId = deviceId,
+                    createdAt = now
+                )
+            )
+        } else {
+            insertHistory(
+                HistoryEntity(
+                    ticketId = id,
+                    action = HistoryAction.EDIT.name,
+                    detail = "处理结果：${ticket.resultText.ifBlank { "（空）" }} → $resultText",
+                    fieldName = FIELD_RESULT,
+                    before = ticket.resultText,
+                    after = resultText,
+                    deviceId = deviceId,
+                    createdAt = now
+                )
+            )
+        }
     }
 
     /** 拨号动作留痕（不计入工单 rev） */
@@ -255,6 +361,8 @@ class TicketRepository(
         compare("维修人", FIELD_ASSIGNEE, a.assignee, b.assignee)
         compare("联系备注", FIELD_CONTACT_NOTE, a.contactNote, b.contactNote)
         compare("状态", FIELD_STATUS, a.status.label, b.status.label)
+        compare("上门时间", FIELD_VISIT_AT, VisitTime.label(a.visitAt), VisitTime.label(b.visitAt))
+        compare("处理结果", FIELD_RESULT, a.resultText, b.resultText)
         return result
     }
 
@@ -330,5 +438,7 @@ class TicketRepository(
         const val FIELD_ASSIGNEE = "维修人"
         const val FIELD_STATUS = "状态"
         const val FIELD_CONTACT_NOTE = "联系备注"
+        const val FIELD_VISIT_AT = "上门时间"
+        const val FIELD_RESULT = "处理结果"
     }
 }

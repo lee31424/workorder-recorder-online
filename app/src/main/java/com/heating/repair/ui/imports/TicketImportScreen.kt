@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -200,6 +201,42 @@ fun TicketImportScreen(
                 }
             }
         }
+    }
+
+    // 重复工单提醒弹窗
+    if (viewModel.pendingDuplicates.isNotEmpty()) {
+        val hits = viewModel.pendingDuplicates
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissDuplicates() },
+            title = { Text(if (hits.size == 1) "重复工单提醒" else "有 ${hits.size} 条重复工单") },
+            text = {
+                Column {
+                    LazyColumn(modifier = Modifier.height(220.dp)) {
+                        itemsIndexed(hits) { _, hit ->
+                            Column(Modifier.padding(vertical = 6.dp)) {
+                                Text(
+                                    text = hit.draftTitle,
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = hit.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.confirmContinueSave() }) {
+                    Text("继续创建")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissDuplicates() }) { Text("取消") }
+            }
+        )
     }
 }
 

@@ -25,7 +25,7 @@ abstract class AppDatabase : RoomDatabase() {
 
     companion object {
         /** 改表必须 +1 并补 Migration，否则老用户升级会崩溃 */
-        const val DB_VERSION = 5
+        const val DB_VERSION = 6
         const val DB_NAME = "heating-repair.db"
 
         /** v1 -> v2：状态只有两种，「已联系」并入「未完成」 */
@@ -49,6 +49,16 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v5 -> v6：新增上门时间、处理结果、结果备注 */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tickets ADD COLUMN visitAt INTEGER")
+                db.execSQL("ALTER TABLE tickets ADD COLUMN resultType TEXT")
+                db.execSQL("ALTER TABLE tickets ADD COLUMN resultNote TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_tickets_visitAt ON tickets(visitAt)")
+            }
+        }
+
         /** v3 -> v4：操作历史记录操作人 */
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -66,7 +76,13 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     DB_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6
+                    )
                     .build()
                     .also { instance = it }
             }

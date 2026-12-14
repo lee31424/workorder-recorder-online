@@ -23,6 +23,7 @@ import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -148,13 +149,21 @@ fun Application.module() {
             call.operatorOrNull()
                 ?: return@get call.respond(HttpStatusCode.Unauthorized, ErrorResponse("未授权"))
             val since = call.request.queryParameters["since"]?.toLongOrNull() ?: 0L
-            val timeoutSec = (call.request.queryParameters["timeout"]?.toIntOrNull() ?: 25).coerceIn(1, 60)
+            val timeoutSec = (call.request.queryParameters["timeout"]?.toIntOrNull() ?: 10).coerceIn(1, 30)
             val current = db.currentSeq()
             if (current > since) {
                 return@get call.respond(WaitResponse(current))
             }
+            // 并发上限：拿不到许可就立刻返回，客户端会自己退避
+            if (!ChangeBus.permits.tryAcquire()) {
+                return@get call.respond(WaitResponse(current))
+            }
             val changed = kotlinx.coroutines.withTimeoutOrNull(timeoutSec * 1000L) {
-                ChangeBus.seqFlow.first { it > since }
+                try {
+                    ChangeBus.seqFlow.first { it > since }
+                } finally {
+                    ChangeBus.permits.release()
+                }
             }
             call.respond(WaitResponse(changed ?: db.currentSeq()))
         }
@@ -336,7 +345,7 @@ private fun adminPage(
     }
 
     val ticketRows = if (tickets.isEmpty()) {
-        "<tr><td colspan=8>没有符合条件的工单</td></tr>"
+        "<tr><td colspan=10>没有符合条件的工单</td></tr>"
     } else {
         tickets.joinToString("") { row ->
             val t = row.ticket
@@ -349,6 +358,8 @@ private fun adminPage(
               <td>${t.phone}${if (t.phone2.isBlank()) "" else "<br>" + t.phone2}</td>
               <td>${escapeHtml(t.content)}</td>
               <td style="color:$statusColor">${t.status}$deletedTag</td>
+              <td>${resultText(t)}</td>
+              <td>${visitText(t.visitAt)}</td>
               <td>${t.assignee.ifBlank { "—" }}</td>
               <td>${row.lastOperator.ifBlank { "—" }}</td>
               <td>${formatTime(t.updatedAt)}</td>
@@ -399,7 +410,7 @@ private fun adminPage(
           </a>
         </div>
         <table>
-          <tr><th>地址</th><th>业主</th><th>电话</th><th>报修内容</th><th>状态</th><th>维修人</th><th>最后操作人</th><th>更新时间</th></tr>
+          <tr><th>地址</th><th>业主</th><th>电话</th><th>报修内容</th><th>状态</th><th>处理结果</th><th>上门时间</th><th>维修人</th><th>最后操作人</th><th>更新时间</th></tr>
           $ticketRows
         </table>
 
@@ -440,4 +451,41 @@ private fun exportDaily(dir: String) {
     target.listFiles { f -> f.name.startsWith("export-") && f.name.endsWith(".json") }
         ?.sortedByDescending { it.name }?.drop(30)?.forEach { it.delete() }
     log.info("每日导出完成: {} 条工单", doc.tickets.size)
+}
+
+/** 后台展示：处理结果文案（自定义时优先显示手填内容） */
+private fun resultText(t: TicketDto): String {
+    val type = t.resultType ?: return "—"
+    if (type == "CUSTOM") return t.resultNote.ifBlank { "自定义" }
+    return when (type) {
+        "NORMAL" -> "温度正常"
+        "FILTER_BLOCKED" -> "滤网堵塞"
+        "HYDRAULIC_IMBALANCE" -> "水力不平衡"
+        else -> type
+    }
+}
+
+/** 后台展示：上门时间（今天/明天/后天 相对换算） */
+private fun visitText(visitAt: Long?): String {
+    if (visitAt == null || visitAt <= 0L) return "—"
+    val clock = SimpleDateFormat("HH:mm", Locale.CHINA).format(Date(visitAt))
+    val today = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }
+    val target = Calendar.getInstance().apply {
+        timeInMillis = visitAt
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }
+    val offset = ((target.timeInMillis - today.timeInMillis) / (24L * 60 * 60 * 1000)).toInt()
+    return when (offset) {
+        0 -> "今天 $clock"
+        1 -> "明天 $clock"
+        2 -> "后天 $clock"
+        else -> {
+            val prefix = SimpleDateFormat("MM-dd", Locale.CHINA).format(Date(visitAt))
+            if (offset < 0) "$prefix $clock（已过期）" else "$prefix $clock"
+        }
+    }
 }

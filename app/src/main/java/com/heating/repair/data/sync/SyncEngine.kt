@@ -32,7 +32,9 @@ class SyncEngine(
     companion object {
         private val FIELDS = listOf(
             "community", "building", "unit", "room", "owner", "phone", "phone2",
-            "content", "status", "contactNote", "assignee", "deletedAt"
+            "content", "status", "contactNote", "assignee",
+            "visitAt", "resultType", "resultNote",
+            "deletedAt"
         )
     }
 
@@ -124,6 +126,10 @@ class SyncEngine(
                         status = TicketStatus.fromLabel(merged["status"]),
                         contactNote = merged["contactNote"].orEmpty(),
                         assignee = merged["assignee"].orEmpty(),
+                        visitAt = merged["visitAt"]?.toLongOrNull(),
+                        resultType = com.heating.repair.model.VisitResult
+                            .fromName(merged["resultType"]),
+                        resultNote = merged["resultNote"].orEmpty(),
                         deletedAt = merged["deletedAt"]?.toLongOrNull(),
                         rev = server.rev
                     )
@@ -204,6 +210,10 @@ class SyncEngine(
                             status = TicketStatus.fromLabel(merged["status"]),
                             contactNote = merged["contactNote"].orEmpty(),
                             assignee = merged["assignee"].orEmpty(),
+                            visitAt = merged["visitAt"]?.toLongOrNull(),
+                            resultType = com.heating.repair.model.VisitResult
+                                .fromName(merged["resultType"]),
+                            resultNote = merged["resultNote"].orEmpty(),
                             deletedAt = merged["deletedAt"]?.toLongOrNull(),
                             rev = dto.rev,
                             syncState = TicketRepository.SYNC_DIRTY,
@@ -296,6 +306,9 @@ internal fun TicketEntity.toFieldMap(): Map<String, String> = mapOf(
     "status" to status.label,
     "contactNote" to contactNote,
     "assignee" to assignee,
+    "visitAt" to (visitAt?.toString() ?: ""),
+    "resultType" to (resultType?.name ?: ""),
+    "resultNote" to resultNote,
     "deletedAt" to (deletedAt?.toString() ?: "")
 )
 
@@ -317,6 +330,9 @@ internal fun TicketEntity.toDto(): TicketDto = TicketDto(
     createdAt = createdAt,
     updatedAt = updatedAt,
     completedAt = completedAt,
+    visitAt = visitAt,
+    resultType = resultType?.name,
+    resultNote = resultNote,
     deletedAt = deletedAt,
     rev = rev,
     deviceId = deviceId,
@@ -335,6 +351,9 @@ internal fun TicketDto.toFieldMap(): Map<String, String> = mapOf(
     "status" to status,
     "contactNote" to contactNote,
     "assignee" to assignee,
+    "visitAt" to (visitAt?.toString() ?: ""),
+    "resultType" to (resultType ?: ""),
+    "resultNote" to resultNote,
     "deletedAt" to (deletedAt?.toString() ?: "")
 )
 
@@ -356,6 +375,9 @@ internal fun TicketDto.toEntity(syncState: String): TicketEntity = TicketEntity(
     createdAt = createdAt,
     updatedAt = updatedAt,
     completedAt = completedAt,
+    visitAt = visitAt,
+    resultType = com.heating.repair.model.VisitResult.fromName(resultType),
+    resultNote = resultNote,
     deletedAt = deletedAt,
     rev = rev,
     deviceId = deviceId,

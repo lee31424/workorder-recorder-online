@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +64,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -74,8 +77,12 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.heating.repair.HeatingApp
 import com.heating.repair.data.entity.TicketEntity
 import com.heating.repair.model.TicketStatus
+import com.heating.repair.model.VisitResult
 import com.heating.repair.ui.components.StatusBadge
+import com.heating.repair.ui.components.CompleteResultDialog
 import com.heating.repair.util.TimeFormat
+import com.heating.repair.util.TextClean
+import com.heating.repair.util.VisitTime
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -85,7 +92,8 @@ fun TicketListScreen(
     onOpenTicket: (String) -> Unit,
     onImport: () -> Unit,
     onSettings: () -> Unit,
-    onOpenTrash: () -> Unit
+    onOpenTrash: () -> Unit,
+    onOpenStats: () -> Unit
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as HeatingApp
@@ -104,6 +112,9 @@ fun TicketListScreen(
     var menuExpanded by remember { mutableStateOf(false) }
     // 左滑「上膛」中的工单；点击空白处会清空它，取消这次删除
     var armedTicketId by remember { mutableStateOf<String?>(null) }
+    // 处理结果弹窗对应的工单
+    var resultDialogTicket by remember { mutableStateOf<TicketEntity?>(null) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     val onRefresh: () -> Unit = {
         if (!refreshing) {
@@ -115,6 +126,8 @@ fun TicketListScreen(
             }
         }
     }
+
+    val windowSize = LocalWindowInfo.current.containerSize
 
     // 列表变化后清理已选条目
     LaunchedEffect(state.items) {
@@ -172,8 +185,15 @@ fun TicketListScreen(
                             expanded = menuExpanded,
                             onDismissRequest = { menuExpanded = false }
                         ) {
-                            DropdownMenuItem(
-                                text = { Text("最近删除") },
+                        DropdownMenuItem(
+                            text = { Text("统计") },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenStats()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("最近删除") },
                                 onClick = {
                                     menuExpanded = false
                                     onOpenTrash()
@@ -205,9 +225,11 @@ fun TicketListScreen(
             }
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = onImport) {
-                Icon(Icons.Default.Add, contentDescription = "导入报修")
-            }
+            DraggableFab(
+                containerWidth = windowSize.width,
+                containerHeight = windowSize.height,
+                onClick = onImport
+            )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
@@ -256,6 +278,28 @@ fun TicketListScreen(
                     selected = state.community,
                     onSelect = viewModel::setCommunityFilter
                 )
+                Box {
+                    OutlinedButton(onClick = { sortMenuExpanded = true }) {
+                        Text(
+                            text = "排序：${state.sort.label}",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = sortMenuExpanded,
+                        onDismissRequest = { sortMenuExpanded = false }
+                    ) {
+                        TicketSort.ordered.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option.label) },
+                                onClick = {
+                                    viewModel.setSort(option)
+                                    sortMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.weight(1f))
                 if (selectionMode) {
                     TextButton(onClick = {
@@ -267,7 +311,11 @@ fun TicketListScreen(
             Spacer(Modifier.height(4.dp))
 
             Text(
-                text = "共 ${state.activeTotal} 条 · 未完成 ${state.undoneCount} 条 · 更早 ${state.archiveCount} 条",
+                text = if (state.query.isNotBlank()) {
+                    "找到 ${state.items.size} 条（搜索范围：全部工单，含更早工单）"
+                } else {
+                    "共 ${state.activeTotal} 条 · 未完成 ${state.undoneCount} 条 · 更早 ${state.archiveCount} 条"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -327,6 +375,7 @@ fun TicketListScreen(
                                 }
                             },
                             onSetStatus = { status -> viewModel.setStatus(ticket.id, status) },
+                            onRequestComplete = { resultDialogTicket = ticket },
                             onDial = { dial(ticket.phone) }
                         )
                     }
@@ -335,6 +384,21 @@ fun TicketListScreen(
             }
         }
     }
+
+    val dialogTicket = resultDialogTicket
+    if (dialogTicket != null) {
+        CompleteResultDialog(
+            ticketTitle = dialogTicket.addressText.ifBlank { "（未识别地址）" },
+            initialResult = dialogTicket.resultType,
+            initialNote = dialogTicket.resultNote,
+            onDismiss = { resultDialogTicket = null },
+            onConfirm = { result, note ->
+                viewModel.completeWithResult(dialogTicket.id, result, note)
+                resultDialogTicket = null
+                scope.launch { snackbarHostState.showSnackbar("已标记完成：${result.label}") }
+            }
+        )
+    }
 }
 
 private fun emptyText(filter: TicketFilter): String = when (filter) {
@@ -342,6 +406,68 @@ private fun emptyText(filter: TicketFilter): String = when (filter) {
     TicketFilter.DONE -> "还没有已完成的工单"
     TicketFilter.ALL -> "还没有工单"
     TicketFilter.ARCHIVE -> "没有超过 4 个月的工单"
+}
+
+/**
+ * 可自由拖动的「＋」悬浮按钮。
+ * - 拖动松手后左右自动吸边
+ * - 位置按容器比例记忆，重启后还原
+ * - 轻点（未拖动）仍然打开导入页
+ */
+@Composable
+private fun DraggableFab(
+    containerWidth: Int,
+    containerHeight: Int,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val prefs = remember {
+        context.getSharedPreferences("fab_position", android.content.Context.MODE_PRIVATE)
+    }
+    val density = LocalDensity.current
+    val fabSizePx = with(density) { 56.dp.toPx() }
+    val bottomReservePx = with(density) { 88.dp.toPx() }
+
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+    var restored by remember { mutableStateOf(false) }
+
+    val maxLeft = (containerWidth - fabSizePx).coerceAtLeast(0f)
+    val maxUp = (containerHeight - fabSizePx - bottomReservePx).coerceAtLeast(0f)
+
+    LaunchedEffect(containerWidth, containerHeight) {
+        if (!restored && containerWidth > 0 && containerHeight > 0) {
+            restored = true
+            offsetX = (prefs.getFloat("fx", 0f) * containerWidth).coerceIn(-maxLeft, 0f)
+            offsetY = (prefs.getFloat("fy", 0f) * containerHeight).coerceIn(-maxUp, 0f)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+            .pointerInput(maxLeft, maxUp) {
+                detectDragGestures(
+                    onDrag = { change, delta ->
+                        change.consume()
+                        offsetX = (offsetX + delta.x).coerceIn(-maxLeft, 0f)
+                        offsetY = (offsetY + delta.y).coerceIn(-maxUp, 0f)
+                    },
+                    onDragEnd = {
+                        // 左右吸边
+                        offsetX = if (offsetX <= -maxLeft / 2f) -maxLeft else 0f
+                        prefs.edit()
+                            .putFloat("fx", if (containerWidth > 0) offsetX / containerWidth else 0f)
+                            .putFloat("fy", if (containerHeight > 0) offsetY / containerHeight else 0f)
+                            .apply()
+                    }
+                )
+            }
+    ) {
+        FloatingActionButton(onClick = onClick) {
+            Icon(Icons.Default.Add, contentDescription = "导入报修")
+        }
+    }
 }
 
 @Composable
@@ -389,6 +515,7 @@ private fun TicketCard(
     onCancelArm: () -> Unit,
     onDelete: () -> Unit,
     onSetStatus: (TicketStatus) -> Unit,
+    onRequestComplete: () -> Unit,
     onDial: () -> Unit
 ) {
     val armOffsetPx = with(androidx.compose.ui.platform.LocalDensity.current) { 96.dp.toPx() }
@@ -401,7 +528,7 @@ private fun TicketCard(
     }
 
     Box(Modifier.fillMaxWidth().onSizeChanged { widthPx = it.width }) {
-        // 滑开后露出的删除背景
+        // 滑开后露出的删除背景：已上膛时，点击红色区域同样可以删除
         Box(
             modifier = Modifier
                 .matchParentSize()
@@ -410,12 +537,22 @@ private fun TicketCard(
                     MaterialTheme.colorScheme.errorContainer,
                     RoundedCornerShape(14.dp)
                 )
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = 20.dp)
+                .then(
+                    if (armed) {
+                        Modifier.pointerInput(onDelete) {
+                            // consume 掉点击，避免外层「点空白取消」抢先处理
+                            detectTapGestures { onDelete() }
+                        }
+                    } else {
+                        Modifier
+                    }
+                ),
             contentAlignment = Alignment.CenterEnd
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "再次滑动删除",
+                    text = if (armed) "点击或再次滑动删除" else "左滑删除",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onErrorContainer
                 )
@@ -476,7 +613,11 @@ private fun TicketCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    StatusMenu(status = ticket.status, onSetStatus = onSetStatus)
+                    StatusMenu(
+                        status = ticket.status,
+                        onSetStatus = onSetStatus,
+                        onRequestComplete = onRequestComplete
+                    )
                 }
 
                 if (ticket.content.isNotBlank()) {
@@ -492,11 +633,22 @@ private fun TicketCard(
                 if (ticket.contactNote.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "备注：${ticket.contactNote}",
+                        text = "备注：${TextClean.singleLine(ticket.contactNote)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.tertiary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // 上门时间：放在备注下方，字号与颜色和备注一致
+                val visitLabel = VisitTime.label(ticket.visitAt)
+                if (visitLabel.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "上门：$visitLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary
                     )
                 }
 
@@ -512,10 +664,9 @@ private fun TicketCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.weight(1f))
-                    if (ticket.owner.isNotBlank() || ticket.phone.isNotBlank()) {
+                    if (ticket.owner.isNotBlank()) {
                         Text(
-                            text = listOf(ticket.owner, ticket.phone).filter { it.isNotBlank() }
-                                .joinToString(" · "),
+                            text = ticket.owner,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -524,6 +675,14 @@ private fun TicketCard(
                         )
                     }
                     if (ticket.phone.isNotBlank()) {
+                        // 电话号码完整展示：不设 maxLines 截断，不省略
+                        Text(
+                            text = ticket.phone,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            softWrap = false
+                        )
+                        Spacer(Modifier.width(4.dp))
                         IconButton(onClick = onDial, modifier = Modifier.size(32.dp)) {
                             Icon(
                                 Icons.Default.Call,
@@ -543,7 +702,8 @@ private fun TicketCard(
 @Composable
 private fun StatusMenu(
     status: TicketStatus,
-    onSetStatus: (TicketStatus) -> Unit
+    onSetStatus: (TicketStatus) -> Unit,
+    onRequestComplete: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -572,7 +732,12 @@ private fun StatusMenu(
                     },
                     onClick = {
                         expanded = false
-                        onSetStatus(option)
+                        // 选「已完成」→ 先弹处理结果弹窗（已完成的再点可修改结果）
+                        if (option == TicketStatus.DONE) {
+                            onRequestComplete()
+                        } else {
+                            onSetStatus(option)
+                        }
                     }
                 )
             }

@@ -55,6 +55,9 @@ import com.heating.repair.data.entity.HistoryEntity
 import com.heating.repair.data.entity.TicketEntity
 import com.heating.repair.model.HistoryAction
 import com.heating.repair.model.TicketStatus
+import com.heating.repair.ui.components.CompleteResultDialog
+import com.heating.repair.ui.components.VisitTimeDialog
+import com.heating.repair.util.VisitTime
 import com.heating.repair.ui.components.SectionLabel
 import com.heating.repair.ui.components.StatusBadge
 import com.heating.repair.util.TimeFormat
@@ -80,6 +83,8 @@ fun TicketDetailScreen(
 
     var edited by remember { mutableStateOf<TicketEntity?>(null) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var showResultDialog by remember { mutableStateOf(false) }
+    var showVisitDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -182,10 +187,55 @@ fun TicketDetailScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TicketStatus.entries.forEach { status ->
                     if (status == liveStatus) {
-                        Button(onClick = { }) { Text(status.label) }
+                        Button(onClick = {
+                            if (status == TicketStatus.DONE) showResultDialog = true
+                        }) { Text(status.label) }
                     } else {
-                        OutlinedButton(onClick = { viewModel.setStatus(status) }) { Text(status.label) }
+                        OutlinedButton(onClick = {
+                            if (status == TicketStatus.DONE) {
+                                showResultDialog = true
+                            } else {
+                                viewModel.setStatus(status)
+                            }
+                        }) { Text(status.label) }
                     }
+                }
+            }
+
+            // 已完成时显示处理结果，可再次修改
+            if (liveStatus.isDone) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "处理结果：${ticket?.resultText?.ifBlank { "（未填写）" } ?: "（未填写）"}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { showResultDialog = true }) { Text("修改") }
+                }
+            }
+
+            SectionLabel("上门时间")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = VisitTime.label(ticket?.visitAt ?: current.visitAt)
+                        .ifBlank { "未设置" },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (VisitTime.isExpired(ticket?.visitAt ?: current.visitAt)) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedButton(onClick = { showVisitDialog = true }) {
+                    Text(if ((ticket?.visitAt ?: current.visitAt) == null) "设置" else "修改")
                 }
             }
 
@@ -348,7 +398,39 @@ fun TicketDetailScreen(
             }
         )
     }
-}
+    if (showResultDialog) {
+        val target = ticket ?: current
+        if (target != null) {
+            CompleteResultDialog(
+                ticketTitle = target.addressText.ifBlank { "（未识别地址）" },
+                initialResult = target.resultType,
+                initialNote = target.resultNote,
+                onDismiss = { showResultDialog = false },
+                onConfirm = { result, note ->
+                    viewModel.completeWithResult(result, note)
+                    showResultDialog = false
+                    scope.launch { snackbarHostState.showSnackbar("已标记完成：${result.label}") }
+                }
+            )
+        }
+    }
+
+    if (showVisitDialog) {
+        VisitTimeDialog(
+            initial = ticket?.visitAt ?: current?.visitAt,
+            onDismiss = { showVisitDialog = false },
+            onConfirm = { picked ->
+                viewModel.setVisitAt(picked)
+                showVisitDialog = false
+                scope.launch {
+                    snackbarHostState.showSnackbar(
+                        if (picked == null) "已清除上门时间" else "上门时间：${VisitTime.label(picked)}"
+                    )
+                }
+            }
+        )
+    }}
+
 
 @Composable
 private fun HistoryRow(item: HistoryEntity) {

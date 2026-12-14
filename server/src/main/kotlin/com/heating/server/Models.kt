@@ -23,6 +23,12 @@ data class TicketDto(
     val createdAt: Long = 0,
     val updatedAt: Long = 0,
     val completedAt: Long? = null,
+    /** 上门时间（绝对时间戳） */
+    val visitAt: Long? = null,
+    /** 处理结果枚举名；null = 未选择 */
+    val resultType: String? = null,
+    /** 自定义处理结果 / 结果补充说明 */
+    val resultNote: String = "",
     val deletedAt: Long? = null,
     val rev: Int = 1,
     val deviceId: String = "",

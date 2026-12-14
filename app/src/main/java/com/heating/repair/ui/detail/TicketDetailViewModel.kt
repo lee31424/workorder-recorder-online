@@ -66,6 +66,16 @@ class TicketDetailViewModel(
         viewModelScope.launch { repository.setContactNote(ticketId, note) }
     }
 
+    /** 设置/清除上门时间 */
+    fun setVisitAt(visitAt: Long?) {
+        viewModelScope.launch { repository.setVisitAt(ticketId, visitAt) }
+    }
+
+    /** 标记完成并记录处理结果 */
+    fun completeWithResult(result: com.heating.repair.model.VisitResult, note: String) {
+        viewModelScope.launch { repository.completeWithResult(ticketId, result, note) }
+    }
+
     fun logCall() {
         viewModelScope.launch { repository.logCall(ticketId) }
     }

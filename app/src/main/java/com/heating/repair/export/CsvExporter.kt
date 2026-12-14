@@ -12,7 +12,8 @@ object CsvExporter {
 
     private val HEADERS = listOf(
         "工单号", "小区", "楼栋", "单元", "房号", "业主", "电话", "备用电话",
-        "故障描述", "状态", "维修人", "联系备注", "来源", "创建时间", "更新时间", "完成时间"
+        "故障描述", "状态", "处理结果", "维修人", "联系备注", "来源",
+        "上门时间", "创建时间", "更新时间", "完成时间"
     )
 
     fun build(tickets: List<TicketEntity>): String {
@@ -31,9 +32,11 @@ object CsvExporter {
                 ticket.phone2,
                 ticket.content,
                 ticket.status.label,
+                ticket.resultText,
                 ticket.assignee,
                 ticket.contactNote,
                 TicketSource.fromName(ticket.source).label,
+                TimeFormat.csv(ticket.visitAt),
                 TimeFormat.csv(ticket.createdAt),
                 TimeFormat.csv(ticket.updatedAt),
                 TimeFormat.csv(ticket.completedAt)

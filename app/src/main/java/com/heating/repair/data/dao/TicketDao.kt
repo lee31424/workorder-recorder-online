@@ -23,6 +23,32 @@ interface TicketDao {
     @Query("SELECT * FROM tickets WHERE deletedAt IS NULL")
     suspend fun findAllActive(): List<TicketEntity>
 
+    /**
+     * 重复工单判定：手机号 + 小区/楼栋/单元/房号 + 故障描述 全同（仅比对未删除工单）。
+     * 返回按创建时间倒序，第一条即「最近的那条」。
+     */
+    @Query(
+        """
+        SELECT * FROM tickets
+        WHERE deletedAt IS NULL
+          AND TRIM(phone) = TRIM(:phone)
+          AND TRIM(community) = TRIM(:community)
+          AND TRIM(building) = TRIM(:building)
+          AND TRIM(unit) = TRIM(:unit)
+          AND TRIM(room) = TRIM(:room)
+          AND TRIM(content) = TRIM(:content)
+        ORDER BY createdAt DESC
+        """
+    )
+    suspend fun findDuplicates(
+        phone: String,
+        community: String,
+        building: String,
+        unit: String,
+        room: String,
+        content: String
+    ): List<TicketEntity>
+
     @Query("SELECT * FROM tickets ORDER BY createdAt ASC")
     suspend fun findAll(): List<TicketEntity>
 

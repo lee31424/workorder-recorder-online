@@ -83,4 +83,42 @@ class ClipboardImportTest {
     fun `上次记录为空字符串时仍按新内容处理`() {
         assertTrue(shouldShowImport(repairText, lastReadText = ""))
     }
+
+    // ---------------- isBareSinglePhone / 纯号码不弹 ----------------
+
+    @Test
+    fun `纯11位手机号判定为单纯号码`() {
+        assertTrue(isBareSinglePhone("13800000000"))
+    }
+
+    @Test
+    fun `带分隔符的手机号也判定为单纯号码`() {
+        assertTrue(isBareSinglePhone("138-0000-0000"))
+        assertTrue(isBareSinglePhone("138 0000 0000"))
+        assertTrue(isBareSinglePhone("+86 13800000000"))
+    }
+
+    @Test
+    fun `姓名加号码判定为单纯号码`() {
+        assertTrue(isBareSinglePhone("张三 13800000000"))
+        assertTrue(isBareSinglePhone("张三13800000000"))
+    }
+
+    @Test
+    fun `带地址的号码不是单纯号码`() {
+        assertFalse(isBareSinglePhone("红玉小区18号楼102 13800000000"))
+        assertFalse(isBareSinglePhone(repairText))
+    }
+
+    @Test
+    fun `纯号码不自动弹窗`() {
+        assertFalse(shouldShowImport("13800000000", lastReadText = null))
+        assertFalse(shouldShowImport("138-0000-0000", lastReadText = "别的"))
+        assertFalse(shouldShowImport("李四 13900000001", lastReadText = null))
+    }
+
+    @Test
+    fun `号码加地址仍然弹窗`() {
+        assertTrue(shouldShowImport("红玉小区18号楼102 13800000000", lastReadText = null))
+    }
 }

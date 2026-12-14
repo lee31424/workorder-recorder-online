@@ -4,6 +4,7 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.heating.repair.model.TicketStatus
+import com.heating.repair.model.VisitResult
 import java.util.UUID
 
 /**
@@ -21,6 +22,7 @@ import java.util.UUID
         Index("updatedAt"),
         Index("status"),
         Index("deletedAt"),
+        Index("visitAt"),
         Index(value = ["community", "status"])
     ]
 )
@@ -42,6 +44,12 @@ data class TicketEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val completedAt: Long? = null,
+    /** 上门时间：绝对时间戳（方案乙），null = 未填写 */
+    val visitAt: Long? = null,
+    /** 完成时的处理结果；null = 未选择 */
+    val resultType: VisitResult? = null,
+    /** 自定义处理结果文本 / 结果补充说明 */
+    val resultNote: String = "",
     val deletedAt: Long? = null,
     val rev: Int = 1,
     val deviceId: String = "",
@@ -63,4 +71,15 @@ data class TicketEntity(
         room.trim(),
         content.trim()
     ).joinToString("|")
+
+    /** 处理结果展示文案：自定义时优先显示手填内容 */
+    val resultText: String
+        get() {
+            val type = resultType ?: return ""
+            return if (type == VisitResult.CUSTOM) {
+                resultNote.ifBlank { type.label }
+            } else {
+                type.label
+            }
+        }
 }

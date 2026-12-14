@@ -65,6 +65,9 @@ class Db(private val path: String) {
                         created_at INTEGER NOT NULL,
                         updated_at INTEGER NOT NULL,
                         completed_at INTEGER,
+                        visit_at INTEGER,
+                        result_type TEXT,
+                        result_note TEXT NOT NULL DEFAULT '',
                         deleted_at INTEGER,
                         rev INTEGER NOT NULL DEFAULT 1,
                         device_id TEXT NOT NULL,
@@ -140,6 +143,12 @@ class Db(private val path: String) {
                 // 历史记录增加操作人列（老库自动补）
                 runCatching {
                     st.execute("ALTER TABLE ticket_history ADD COLUMN operator TEXT NOT NULL DEFAULT ''")
+                }
+                // 工单增加上门时间 / 处理结果列（老库自动补）
+                runCatching { st.execute("ALTER TABLE tickets ADD COLUMN visit_at INTEGER") }
+                runCatching { st.execute("ALTER TABLE tickets ADD COLUMN result_type TEXT") }
+                runCatching {
+                    st.execute("ALTER TABLE tickets ADD COLUMN result_note TEXT NOT NULL DEFAULT ''")
                 }
             }
         }
@@ -344,6 +353,9 @@ class Db(private val path: String) {
                     createdAt = rs.getLong("created_at"),
                     updatedAt = rs.getLong("updated_at"),
                     completedAt = rs.getLong("completed_at").takeIf { !rs.wasNull() },
+                    visitAt = runCatching { rs.getLong("visit_at").takeIf { !rs.wasNull() } }.getOrNull(),
+                    resultType = runCatching { rs.getString("result_type") }.getOrNull(),
+                    resultNote = runCatching { rs.getString("result_note") }.getOrNull().orEmpty(),
                     deletedAt = rs.getLong("deleted_at").takeIf { !rs.wasNull() },
                     rev = rs.getInt("rev"),
                     deviceId = rs.getString("device_id"),
@@ -450,8 +462,9 @@ class Db(private val path: String) {
         c.prepareStatement(
             """INSERT OR REPLACE INTO tickets
                (id,community,building,unit,room,owner,phone,phone2,content,status,contact_note,
-                assignee,source,raw_text,created_at,updated_at,completed_at,deleted_at,rev,device_id,sync_state)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+                assignee,source,raw_text,created_at,updated_at,completed_at,visit_at,result_type,result_note,
+                deleted_at,rev,device_id,sync_state)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
         ).use { ps ->
             ps.setString(1, stored.id)
             ps.setString(2, stored.community)
@@ -470,10 +483,13 @@ class Db(private val path: String) {
             ps.setLong(15, stored.createdAt)
             ps.setLong(16, stored.updatedAt)
             if (stored.completedAt == null) ps.setNull(17, java.sql.Types.INTEGER) else ps.setLong(17, stored.completedAt)
-            if (stored.deletedAt == null) ps.setNull(18, java.sql.Types.INTEGER) else ps.setLong(18, stored.deletedAt)
-            ps.setInt(19, stored.rev)
-            ps.setString(20, stored.deviceId)
-            ps.setString(21, stored.syncState)
+            if (stored.visitAt == null) ps.setNull(18, java.sql.Types.INTEGER) else ps.setLong(18, stored.visitAt)
+            ps.setString(19, stored.resultType)
+            ps.setString(20, stored.resultNote)
+            if (stored.deletedAt == null) ps.setNull(21, java.sql.Types.INTEGER) else ps.setLong(21, stored.deletedAt)
+            ps.setInt(22, stored.rev)
+            ps.setString(23, stored.deviceId)
+            ps.setString(24, stored.syncState)
             ps.executeUpdate()
         }
 
@@ -561,6 +577,9 @@ class Db(private val path: String) {
         if (server.status != incoming.status) changed += "status"
         if (server.contactNote != incoming.contactNote) changed += "contactNote"
         if (server.assignee != incoming.assignee) changed += "assignee"
+        if (server.visitAt != incoming.visitAt) changed += "visitAt"
+        if (server.resultType != incoming.resultType) changed += "resultType"
+        if (server.resultNote != incoming.resultNote) changed += "resultNote"
         if (server.deletedAt != incoming.deletedAt) changed += "deletedAt"
         return changed
     }
@@ -798,6 +817,16 @@ class Db(private val path: String) {
                                 assignee = rs.getString("assignee"),
                                 createdAt = rs.getLong("created_at"),
                                 updatedAt = rs.getLong("updated_at"),
+                                completedAt = runCatching {
+                                    rs.getLong("completed_at").takeIf { !rs.wasNull() }
+                                }.getOrNull(),
+                                visitAt = runCatching {
+                                    rs.getLong("visit_at").takeIf { !rs.wasNull() }
+                                }.getOrNull(),
+                                resultType = runCatching { rs.getString("result_type") }.getOrNull(),
+                                resultNote = runCatching {
+                                    rs.getString("result_note")
+                                }.getOrNull().orEmpty(),
                                 deletedAt = rs.getObject("deleted_at")?.let { rs.getLong("deleted_at") },
                                 rev = rs.getInt("rev")
                             ),

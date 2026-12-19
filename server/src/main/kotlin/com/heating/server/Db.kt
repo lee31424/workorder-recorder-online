@@ -413,31 +413,42 @@ class Db(private val path: String) {
     fun push(request: PushRequest, accountId: String): PushResponse = synchronized(this) {
         val results = mutableListOf<PushResult>()
         connect().use { c ->
-            for (op in request.ops) {
-                val already = c.prepareStatement("SELECT result FROM op_log WHERE op_id=?").use { ps ->
-                    ps.setString(1, op.opId)
-                    ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
-                }
-                if (already != null) {
-                    results += PushResult(opId = op.opId, status = "duplicate")
-                    continue
-                }
+            // 整个请求一个事务：工单、历史、变更序列、op_log 要么一起成功，要么遇到异常整体回滚
+            c.autoCommit = false
+            try {
+                for (op in request.ops) {
+                    val already = c.prepareStatement("SELECT result FROM op_log WHERE op_id=?").use { ps ->
+                        ps.setString(1, op.opId)
+                        ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
+                    }
+                    if (already != null) {
+                        results += PushResult(opId = op.opId, status = "duplicate")
+                        continue
+                    }
 
-                val result = when (op.entity) {
-                    "ticket" -> applyTicket(c, op, request.deviceId, accountId)
-                    "community" -> applyCommunity(c, op)
-                    else -> PushResult(op.opId, "error", message = "unknown entity: ${op.entity}")
+                    val result = when (op.entity) {
+                        "ticket" -> applyTicket(c, op, request.deviceId, accountId)
+                        "community" -> applyCommunity(c, op)
+                        else -> PushResult(op.opId, "error", message = "unknown entity: ${op.entity}")
+                    }
+                    c.prepareStatement("INSERT OR REPLACE INTO op_log(op_id,result,created_at) VALUES(?,?,?)").use { ps ->
+                        ps.setString(1, op.opId)
+                        ps.setString(2, result.status)
+                        ps.setLong(3, System.currentTimeMillis())
+                        ps.executeUpdate()
+                    }
+                    results += result
                 }
-                c.prepareStatement("INSERT OR REPLACE INTO op_log(op_id,result,created_at) VALUES(?,?,?)").use { ps ->
-                    ps.setString(1, op.opId)
-                    ps.setString(2, result.status)
-                    ps.setLong(3, System.currentTimeMillis())
-                    ps.executeUpdate()
-                }
-                results += result
+                c.commit()
+            } catch (e: Throwable) {
+                runCatching { c.rollback() }
+                throw e
+            } finally {
+                runCatching { c.autoCommit = true }
             }
-            PushResponse(results, currentSeq())
         }
+        // currentSeq() 会另开连接：必须等本请求事务提交后再取
+        PushResponse(results, currentSeq())
     }
 
     private fun applyTicket(
@@ -509,7 +520,7 @@ class Db(private val path: String) {
         val seq = nextSeq(c, "ticket", stored.id, newRev, deviceId)
 
         for (h in op.history) {
-            c.prepareStatement(
+            val inserted = c.prepareStatement(
                 """INSERT OR IGNORE INTO ticket_history
                    (id,ticket_id,operator,action,detail,field_name,before_val,after_val,device_id,created_at)
                    VALUES(?,?,?,?,?,?,?,?,?,?)"""
@@ -526,7 +537,8 @@ class Db(private val path: String) {
                 ps.setLong(10, if (h.createdAt > 0) h.createdAt else now)
                 ps.executeUpdate()
             }
-            nextSeq(c, "history", h.id, newRev, deviceId)
+            // 历史按 ID 去重：被忽略的重复历史不再制造新的 change_seq 事件
+            if (inserted > 0) nextSeq(c, "history", h.id, newRev, deviceId)
         }
 
         return PushResult(opId = op.opId, status = "applied", newRev = newRev, serverSeq = seq)

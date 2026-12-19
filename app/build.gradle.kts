@@ -17,8 +17,8 @@ android {
         applicationId = "com.heating.repair.online"
         minSdk = 26
         targetSdk = 36
-        versionCode = 20
-        versionName = "1.6.1"
+        versionCode = 21
+        versionName = "1.6.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -50,6 +50,11 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+
+    sourceSets {
+        // Room 导出的 schema JSON，供 MigrationTestHelper 在 androidTest 中使用
+        getByName("androidTest").assets.srcDir("$projectDir/schemas")
     }
 }
 
@@ -92,4 +97,8 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+
+    androidTestImplementation(libs.androidx.room.testing)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
 }

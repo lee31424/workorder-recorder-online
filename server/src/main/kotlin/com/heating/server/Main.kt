@@ -115,7 +115,7 @@ fun Application.module() {
 
         // ---------------- 健康检查 ----------------
         get("/v1/health") {
-            call.respond(HealthResponse(serverId = db.serverId(), version = "1.5.0", seq = db.currentSeq()))
+            call.respond(HealthResponse(serverId = db.serverId(), version = "1.5.1", seq = db.currentSeq()))
         }
 
         // ---------------- 绑定操作人（审批模式 / 旧流程兼容） ----------------

@@ -40,7 +40,19 @@ interface SyncStore {
     suspend fun pendingHistory(): List<HistoryEntity>
     suspend fun pendingCount(): Int
     suspend fun upsertRaw(ticket: TicketEntity)
-    suspend fun markSynced(id: String, newRev: Int, snapshotJson: String)
+    /**
+     * 推送成功：仅当本地 rev 仍等于 expectedRev（发起推送时的本地版本）才标记 SYNCED；
+     * 若推送期间本地又被修改，则只把 pushed 状态记为新的同步基线（syncedSnapshot），
+     * 保留本地字段/rev 与 DIRTY，返回 false。
+     */
+    suspend fun markSynced(id: String, newRev: Int, snapshotJson: String, expectedRev: Int): Boolean
+
+    /** pull：读取当前本地状态并原子合并/覆盖（写互斥 + 事务内）；返回 true 表示本地有未同步修改发生冲突合并。 */
+    suspend fun applyRemoteTicket(ticket: TicketDto): Boolean
+
+    /** push 冲突：基于当前本地状态（而非发起请求时的旧对象）合并服务端版本，以服务端 rev 为新基线。 */
+    suspend fun mergeWithServerForRetry(ticketId: String, server: TicketDto): TicketEntity?
+
     suspend fun allHistory(): List<HistoryEntity>
     suspend fun insertRemoteHistory(items: List<HistoryEntity>)
     suspend fun markHistorySynced(ids: List<String>)

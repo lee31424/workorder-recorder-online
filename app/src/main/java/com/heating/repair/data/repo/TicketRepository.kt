@@ -9,6 +9,12 @@ import com.heating.repair.model.TicketSource
 import com.heating.repair.model.TicketStatus
 import com.heating.repair.model.VisitResult
 import com.heating.repair.data.sync.SyncStore
+import com.heating.repair.data.sync.SyncMerge
+import com.heating.repair.data.sync.SyncSnapshot
+import com.heating.repair.data.sync.TicketDto
+import com.heating.repair.data.sync.toEntity
+import com.heating.repair.data.sync.toFieldMap
+import com.heating.repair.data.sync.withMergedFields
 import com.heating.repair.util.TextClean
 import com.heating.repair.util.VisitTime
 import kotlinx.coroutines.flow.Flow
@@ -422,10 +428,22 @@ class TicketRepository(
         write(notify = false) { ticketDao.upsert(ticket) }
     }
 
-    /** 推送成功后落库：更新版本号与快照，标记已同步 */
-    override suspend fun markSynced(id: String, newRev: Int, snapshotJson: String) {
-        write(notify = false) {
-            val ticket = ticketDao.findById(id) ?: return@write
+    /**
+     * 推送成功后落库：
+     * - 本地 rev 仍等于发起推送时的 expectedRev → 正常标记 SYNCED（rev=服务端 newRev）；
+     * - 推送期间本地又被修改 → **只更新基线快照**，保留本地字段/rev/DIRTY，不把新修改标成已同步。
+     */
+    override suspend fun markSynced(
+        id: String,
+        newRev: Int,
+        snapshotJson: String,
+        expectedRev: Int
+    ): Boolean = write(notify = false) {
+        val ticket = ticketDao.findById(id) ?: return@write false
+        if (ticket.rev != expectedRev) {
+            ticketDao.upsert(ticket.copy(syncedSnapshot = snapshotJson))
+            false
+        } else {
             ticketDao.upsert(
                 ticket.copy(
                     rev = newRev,
@@ -433,8 +451,59 @@ class TicketRepository(
                     syncedSnapshot = snapshotJson
                 )
             )
+            true
         }
     }
+
+    /**
+     * pull 应用服务端工单：在**同一次写互斥 + 事务**内读取当前本地状态并合并/覆盖。
+     * 避免「先读本地 → 合并 → 再写回」期间用户编辑被覆盖。
+     * 返回 true 表示本地有未同步修改，发生了冲突合并（保持 DIRTY，下一轮推回合并结果）。
+     */
+    override suspend fun applyRemoteTicket(ticket: TicketDto): Boolean = write(notify = false) {
+        val local = ticketDao.findById(ticket.id)
+        if (local == null || local.syncState == SYNC_SYNCED) {
+            ticketDao.upsert(
+                ticket.toEntity(SYNC_SYNCED).copy(syncedSnapshot = SyncSnapshot.of(ticket))
+            )
+            false
+        } else {
+            val merged = SyncMerge.merge(
+                base = SyncSnapshot.decode(local.syncedSnapshot),
+                mine = local.toFieldMap(),
+                server = ticket.toFieldMap()
+            )
+            ticketDao.upsert(
+                local.withMergedFields(merged).copy(
+                    rev = ticket.rev,
+                    syncState = SYNC_DIRTY,
+                    syncedSnapshot = SyncSnapshot.of(ticket)
+                )
+            )
+            true
+        }
+    }
+
+    /**
+     * push 冲突后的合并：基于**当前**本地状态（用户可能在请求期间又改过）而不是发起请求时的旧对象。
+     * 合并结果以服务端 rev 为新基线，仍为 DIRTY，随后立即重试推送。
+     */
+    override suspend fun mergeWithServerForRetry(ticketId: String, server: TicketDto): TicketEntity? =
+        write(notify = false) {
+            val local = ticketDao.findById(ticketId) ?: return@write null
+            val merged = SyncMerge.merge(
+                base = SyncSnapshot.decode(local.syncedSnapshot),
+                mine = local.toFieldMap(),
+                server = server.toFieldMap()
+            )
+            val mergedTicket = local.withMergedFields(merged).copy(
+                rev = server.rev,
+                syncState = SYNC_DIRTY,
+                syncedSnapshot = SyncSnapshot.of(server)
+            )
+            ticketDao.upsert(mergedTicket)
+            mergedTicket
+        }
 
     override suspend fun insertRemoteHistory(items: List<HistoryEntity>) {
         if (items.isEmpty()) return

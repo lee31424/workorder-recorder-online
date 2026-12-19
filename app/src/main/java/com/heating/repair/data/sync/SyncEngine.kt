@@ -118,7 +118,7 @@ class SyncEngine(
                 opId = UUID.randomUUID().toString(),
                 entity = "ticket",
                 id = ticket.id,
-                baseRev = baseRevOf(ticket),
+                baseRev = SyncSnapshot.baseRevOf(ticket),
                 entityData = ticket.toDto(),
                 history = historyItems.map { it.toDto() }
             )
@@ -142,15 +142,19 @@ class SyncEngine(
             when (result.status) {
                 "applied" -> {
                     val newRev = result.newRev ?: ticket.rev
-                    repository.markSynced(ticket.id, newRev, snapshotJson(ticket, newRev))
+                    val marked = repository.markSynced(
+                        ticket.id, newRev, SyncSnapshot.of(ticket, newRev), expectedRev = ticket.rev
+                    )
                     repository.markHistorySynced(historyIds)
-                    pushed++
+                    if (marked) pushed++ else skipped++ // 推送期间本地又有修改：保持 DIRTY，下轮补推
                 }
                 "duplicate" -> {
                     // 服务端已有这次操作：按当前本地版本标记已同步；
                     // 随后的 pull 如果发现服务端版本更新，会覆盖校准本地。
                     val newRev = result.newRev ?: ticket.rev
-                    repository.markSynced(ticket.id, newRev, snapshotJson(ticket, newRev))
+                    val marked = repository.markSynced(
+                        ticket.id, newRev, SyncSnapshot.of(ticket, newRev), expectedRev = ticket.rev
+                    )
                     repository.markHistorySynced(historyIds)
                     skipped++
                 }
@@ -162,34 +166,12 @@ class SyncEngine(
                         skipped++
                         continue
                     }
-                    val merged = SyncMerge.merge(
-                        base = decodeSnapshot(ticket.syncedSnapshot),
-                        mine = ticket.toFieldMap(),
-                        server = server.toFieldMap()
-                    )
-                    val mergedTicket = ticket.copy(
-                        community = merged["community"].orEmpty(),
-                        building = merged["building"].orEmpty(),
-                        unit = merged["unit"].orEmpty(),
-                        room = merged["room"].orEmpty(),
-                        owner = merged["owner"].orEmpty(),
-                        phone = merged["phone"].orEmpty(),
-                        phone2 = merged["phone2"].orEmpty(),
-                        content = merged["content"].orEmpty(),
-                        status = TicketStatus.fromLabel(merged["status"]),
-                        contactNote = merged["contactNote"].orEmpty(),
-                        assignee = merged["assignee"].orEmpty(),
-                        visitAt = merged["visitAt"]?.toLongOrNull(),
-                        resultType = com.heating.repair.model.VisitResult
-                            .fromName(merged["resultType"]),
-                        resultNote = merged["resultNote"].orEmpty(),
-                        deletedAt = merged["deletedAt"]?.toLongOrNull(),
-                        rev = server.rev,
-                        // 以服务端版本作为新的合并基线；合并结果仍待推送
-                        syncState = TicketRepository.SYNC_DIRTY,
-                        syncedSnapshot = snapshotJson(server)
-                    )
-                    repository.upsertRaw(mergedTicket)
+                    // 基于「当前」本地状态合并（请求期间用户可能又改过），而不是发起请求时的旧对象
+                    val mergedTicket = repository.mergeWithServerForRetry(ticket.id, server)
+                    if (mergedTicket == null) {
+                        skipped++
+                        continue
+                    }
 
                     // 用服务端版本作为 base 重推
                     val retryResponse = try {
@@ -201,7 +183,7 @@ class SyncEngine(
                                 listOf(
                                     op.copy(
                                         opId = UUID.randomUUID().toString(),
-                                        baseRev = baseRevOf(mergedTicket),
+                                        baseRev = SyncSnapshot.baseRevOf(mergedTicket),
                                         entityData = mergedTicket.toDto()
                                     )
                                 )
@@ -223,13 +205,19 @@ class SyncEngine(
                     when (r.status) {
                         "applied" -> {
                             val newRev = r.newRev ?: (server.rev + 1)
-                            repository.markSynced(mergedTicket.id, newRev, snapshotJson(mergedTicket, newRev))
+                            val marked = repository.markSynced(
+                                mergedTicket.id, newRev, SyncSnapshot.of(mergedTicket, newRev),
+                                expectedRev = mergedTicket.rev
+                            )
                             repository.markHistorySynced(historyIds)
-                            pushed++
+                            if (marked) pushed++ else skipped++
                         }
                         "duplicate" -> {
                             val newRev = r.newRev ?: server.rev
-                            repository.markSynced(mergedTicket.id, newRev, snapshotJson(mergedTicket, newRev))
+                            val marked = repository.markSynced(
+                                mergedTicket.id, newRev, SyncSnapshot.of(mergedTicket, newRev),
+                                expectedRev = mergedTicket.rev
+                            )
                             repository.markHistorySynced(historyIds)
                             skipped++
                         }
@@ -268,46 +256,13 @@ class SyncEngine(
                 .getOrElse { throw it }
 
             for (dto in response.tickets) {
-                val local = repository.findRaw(dto.id)
-                if (local == null || local.syncState == TicketRepository.SYNC_SYNCED) {
-                    // 覆盖本地时必须保留「本次同步快照」，否则下次冲突无法三方合并
-                    repository.upsertRaw(
-                        dto.toEntity(syncState = TicketRepository.SYNC_SYNCED)
-                            .copy(syncedSnapshot = snapshotJson(dto))
-                    )
-                    pulled++
-                } else {
-                    // 本地有未推送修改 → 三方合并
+                // 仓库内部在写互斥 + 事务中读取当前本地状态并合并/覆盖，避免读→合并→写窗口丢用户编辑
+                val conflicted = repository.applyRemoteTicket(dto)
+                if (conflicted) {
                     conflicts++
                     conflictIds += dto.id
-                    val merged = SyncMerge.merge(
-                        base = decodeSnapshot(local.syncedSnapshot),
-                        mine = local.toFieldMap(),
-                        server = dto.toFieldMap()
-                    )
-                    repository.upsertRaw(
-                        local.copy(
-                            community = merged["community"].orEmpty(),
-                            building = merged["building"].orEmpty(),
-                            unit = merged["unit"].orEmpty(),
-                            room = merged["room"].orEmpty(),
-                            owner = merged["owner"].orEmpty(),
-                            phone = merged["phone"].orEmpty(),
-                            phone2 = merged["phone2"].orEmpty(),
-                            content = merged["content"].orEmpty(),
-                            status = TicketStatus.fromLabel(merged["status"]),
-                            contactNote = merged["contactNote"].orEmpty(),
-                            assignee = merged["assignee"].orEmpty(),
-                            visitAt = merged["visitAt"]?.toLongOrNull(),
-                            resultType = com.heating.repair.model.VisitResult
-                                .fromName(merged["resultType"]),
-                            resultNote = merged["resultNote"].orEmpty(),
-                            deletedAt = merged["deletedAt"]?.toLongOrNull(),
-                            rev = dto.rev,
-                            syncState = TicketRepository.SYNC_DIRTY,
-                            syncedSnapshot = snapshotJson(dto)
-                        )
-                    )
+                } else {
+                    pulled++
                 }
             }
 
@@ -323,42 +278,6 @@ class SyncEngine(
             if (!response.hasMore) break
         }
         return SyncReport(pulled = pulled, conflicts = conflicts, conflictIds = conflictIds)
-    }
-
-    // ---------------- 快照（含 _baseRev 元数据，仍存 JSON，不改 DB 结构） ----------------
-
-    /** 快照 JSON：当前字段 + `_baseRev`（该快照对应的服务端版本）。 */
-    private fun snapshotJson(ticket: TicketEntity, baseRev: Int): String {
-        val map = ticket.toFieldMap().toMutableMap()
-        map[BASE_REV_KEY] = baseRev.toString()
-        return json.encodeToString(kotlinx.serialization.serializer<Map<String, String>>(), map)
-    }
-
-    private fun snapshotJson(dto: TicketDto): String {
-        val map = dto.toFieldMap().toMutableMap()
-        map[BASE_REV_KEY] = dto.rev.toString()
-        return json.encodeToString(kotlinx.serialization.serializer<Map<String, String>>(), map)
-    }
-
-    /**
-     * 推送时使用的服务端基线版本：
-     * - 新快照：读 `_baseRev`（连续多次本地修改期间保持不变，才是服务端真实 rev）；
-     * - 旧数据/旧快照：没有 `_baseRev` 时沿用旧的 rev-1 回退（兼容，冲突可被合并）；
-     * - 从未同步过（空快照）：0。
-     */
-    private fun baseRevOf(ticket: TicketEntity): Int {
-        if (ticket.syncedSnapshot.isBlank()) return 0
-        decodeSnapshot(ticket.syncedSnapshot)[BASE_REV_KEY]?.toIntOrNull()?.let { return it }
-        return (ticket.rev - 1).coerceAtLeast(0)
-    }
-
-    private fun decodeSnapshot(raw: String): Map<String, String> =
-        runCatching {
-            json.decodeFromString(kotlinx.serialization.serializer<Map<String, String>>(), raw)
-        }.getOrDefault(emptyMap())
-
-    private companion object {
-        const val BASE_REV_KEY = "_baseRev"
     }
 
     /**

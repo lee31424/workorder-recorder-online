@@ -63,7 +63,7 @@ class FakeSyncStateStore(initial: SyncPrefs.SyncState = pairedState()) : SyncSta
 
 class FakeSyncRemote : SyncRemote {
     val pushRequests = mutableListOf<PushRequest>()
-    var pushHandler: (PushRequest) -> Result<PushResponse> = { req ->
+    var pushHandler: (suspend (PushRequest) -> Result<PushResponse>) = { req ->
         val op = req.ops.firstOrNull()
         Result.success(
             PushResponse(
@@ -124,9 +124,51 @@ class FakeSyncStore : SyncStore {
         tickets[ticket.id] = ticket
     }
 
-    override suspend fun markSynced(id: String, newRev: Int, snapshotJson: String) {
-        val t = tickets[id] ?: return
-        tickets[id] = t.copy(rev = newRev, syncState = "SYNCED", syncedSnapshot = snapshotJson)
+    override suspend fun markSynced(id: String, newRev: Int, snapshotJson: String, expectedRev: Int): Boolean {
+        val t = tickets[id] ?: return false
+        return if (t.rev != expectedRev) {
+            // 推送期间本地又改了：只更新同步基线，保留本地字段/rev/DIRTY
+            tickets[id] = t.copy(syncedSnapshot = snapshotJson)
+            false
+        } else {
+            tickets[id] = t.copy(rev = newRev, syncState = "SYNCED", syncedSnapshot = snapshotJson)
+            true
+        }
+    }
+
+    override suspend fun applyRemoteTicket(ticket: TicketDto): Boolean {
+        val local = tickets[ticket.id]
+        if (local == null || local.syncState == "SYNCED") {
+            tickets[ticket.id] = ticket.toEntity("SYNCED").copy(syncedSnapshot = SyncSnapshot.of(ticket))
+            return false
+        }
+        val merged = SyncMerge.merge(
+            base = SyncSnapshot.decode(local.syncedSnapshot),
+            mine = local.toFieldMap(),
+            server = ticket.toFieldMap()
+        )
+        tickets[ticket.id] = local.withMergedFields(merged).copy(
+            rev = ticket.rev,
+            syncState = "DIRTY",
+            syncedSnapshot = SyncSnapshot.of(ticket)
+        )
+        return true
+    }
+
+    override suspend fun mergeWithServerForRetry(ticketId: String, server: TicketDto): TicketEntity? {
+        val local = tickets[ticketId] ?: return null
+        val merged = SyncMerge.merge(
+            base = SyncSnapshot.decode(local.syncedSnapshot),
+            mine = local.toFieldMap(),
+            server = server.toFieldMap()
+        )
+        val mergedTicket = local.withMergedFields(merged).copy(
+            rev = server.rev,
+            syncState = "DIRTY",
+            syncedSnapshot = SyncSnapshot.of(server)
+        )
+        tickets[ticketId] = mergedTicket
+        return mergedTicket
     }
 
     override suspend fun allHistory(): List<HistoryEntity> = histories.toList()

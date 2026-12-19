@@ -156,7 +156,10 @@ fun Application.module() {
             }
             // 并发上限：拿不到许可就立刻返回，客户端会自己退避
             if (!ChangeBus.permits.tryAcquire()) {
-                return@get call.respond(WaitResponse(current))
+                // 返回调用方传入的 since（视为「暂无新变更」），让客户端进入退避，
+                // 避免旧版客户端把「立即返回」当成有变更而空转
+                kotlinx.coroutines.delay(300)
+                return@get call.respond(WaitResponse(since))
             }
             val changed = kotlinx.coroutines.withTimeoutOrNull(timeoutSec * 1000L) {
                 try {

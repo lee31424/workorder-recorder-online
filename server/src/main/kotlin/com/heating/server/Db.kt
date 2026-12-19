@@ -140,6 +140,19 @@ class Db(private val path: String) {
                         PRIMARY KEY (operator_id, device_id)
                     )"""
                 )
+                // 绑定申请（管理员审批）：一个设备一行；只保存申请密钥的 SHA-256，不存明文
+                st.execute(
+                    """CREATE TABLE IF NOT EXISTS bind_requests (
+                        device_id TEXT PRIMARY KEY,
+                        operator_name TEXT NOT NULL,
+                        device_name TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT 'pending',
+                        key_hash TEXT NOT NULL,
+                        token TEXT,
+                        created_at INTEGER NOT NULL,
+                        resolved_at INTEGER
+                    )"""
+                )
                 // 历史记录增加操作人列（老库自动补）
                 runCatching {
                     st.execute("ALTER TABLE ticket_history ADD COLUMN operator TEXT NOT NULL DEFAULT ''")
@@ -586,69 +599,256 @@ class Db(private val path: String) {
 
     // ---------------- 操作人绑定（取代配对码） ----------------
 
+    /** 旧流程绑定：仅 BIND_APPROVAL=false 时使用，行为与之前一致（不吊销旧 token）。 */
     fun bind(request: BindRequest): BindResponse = synchronized(this) {
         val name = request.operatorName.trim()
         require(name.isNotEmpty()) { "操作人不能为空" }
+        val sid = serverId()
+        connect().use { c ->
+            issueBinding(
+                c, name, request.deviceId, request.deviceName, System.currentTimeMillis(),
+                revokeOldTokens = false, serverId = sid
+            )
+        }
+    }
+
+    private data class BindRow(
+        val operatorName: String,
+        val deviceName: String,
+        val status: String,
+        val keyHash: String,
+        val token: String?
+    )
+
+    /**
+     * 审批模式下的绑定申请。
+     * - 只保存申请密钥的 SHA-256；
+     * - 只有 deviceId + keyHash + operatorName 全部匹配，才返回已批准 token；
+     * - 操作人变化 → 重新进入 pending，旧授权在审批前保持有效；
+     * - 被拒绝后轮询不会自动复活，只有用户主动重新申请（resubmit=true）才重新 pending。
+     */
+    fun submitBind(request: BindRequest): BindOutcome = synchronized(this) {
+        val name = request.operatorName.trim()
+        val key = request.requestKey
+        if (name.isEmpty() || key.length !in 32..128) return@synchronized BindOutcome.NeedsKey
+        val keyHash = PasswordHasher.sha256Hex(key)
         val now = System.currentTimeMillis()
         connect().use { c ->
-            val operatorId = c.prepareStatement("SELECT id FROM operators WHERE name=?").use { ps ->
-                ps.setString(1, name)
-                ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
-            } ?: run {
-                val id = UUID.randomUUID().toString()
-                c.prepareStatement("INSERT INTO operators(id,name,created_at) VALUES(?,?,?)").use { ps ->
-                    ps.setString(1, id); ps.setString(2, name); ps.setLong(3, now); ps.executeUpdate()
-                }
-                id
-            }
-
-            // 同一台机器码：允许换操作人（覆盖绑定）
-            c.prepareStatement(
-                """INSERT INTO devices(device_id,operator_id,device_name,bound_at,last_seen)
-                   VALUES(?,?,?,?,?)
-                   ON CONFLICT(device_id) DO UPDATE SET
-                     operator_id=excluded.operator_id,
-                     device_name=excluded.device_name,
-                     last_seen=excluded.last_seen"""
+            val row = c.prepareStatement(
+                "SELECT operator_name, device_name, status, key_hash, token FROM bind_requests WHERE device_id=?"
             ).use { ps ->
                 ps.setString(1, request.deviceId)
-                ps.setString(2, operatorId)
-                ps.setString(3, request.deviceName)
-                ps.setLong(4, now)
-                ps.setLong(5, now)
-                ps.executeUpdate()
+                ps.executeQuery().use { rs ->
+                    if (!rs.next()) null else BindRow(
+                        operatorName = rs.getString(1),
+                        deviceName = rs.getString(2),
+                        status = rs.getString(3),
+                        keyHash = rs.getString(4),
+                        token = rs.getString(5)
+                    )
+                }
             }
-
-            // 记录这台设备由该操作人使用过（后台历史设备）
-            c.prepareStatement(
-                """INSERT INTO device_history(operator_id,device_id,device_name,first_seen,last_seen)
-                   VALUES(?,?,?,?,?)
-                   ON CONFLICT(operator_id,device_id) DO UPDATE SET
-                     device_name=excluded.device_name,
-                     last_seen=excluded.last_seen"""
-            ).use { ps ->
-                ps.setString(1, operatorId)
-                ps.setString(2, request.deviceId)
-                ps.setString(3, request.deviceName)
-                ps.setLong(4, now)
-                ps.setLong(5, now)
-                ps.executeUpdate()
+            if (row == null) {
+                insertPendingBind(c, request.deviceId, name, request.deviceName, keyHash, now)
+                return@synchronized BindOutcome.Pending
             }
-
-            val token = UUID.randomUUID().toString().replace("-", "") +
-                UUID.randomUUID().toString().replace("-", "")
-            c.prepareStatement(
-                "INSERT INTO tokens(token,account_id,device_id,device_name,created_at) VALUES(?,?,?,?,?)"
-            ).use { ps ->
-                ps.setString(1, token)
-                ps.setString(2, operatorId)
-                ps.setString(3, request.deviceId)
-                ps.setString(4, request.deviceName)
-                ps.setLong(5, now)
-                ps.executeUpdate()
+            if (!PasswordHasher.constantTimeEquals(row.keyHash, keyHash)) {
+                return@synchronized BindOutcome.Conflict
             }
-            BindResponse(token, operatorId, name, serverId())
+            when (row.status) {
+                "approved" -> {
+                    if (row.operatorName == name && !row.token.isNullOrBlank()) {
+                        val operatorId = operatorIdByName(c, name)
+                        if (operatorId != null) {
+                            BindOutcome.Approved(BindResponse(row.token, operatorId, name, serverId()))
+                        } else {
+                            resetPendingBind(c, request.deviceId, name, request.deviceName, now)
+                            BindOutcome.Pending
+                        }
+                    } else {
+                        resetPendingBind(c, request.deviceId, name, request.deviceName, now)
+                        BindOutcome.Pending
+                    }
+                }
+                "pending" -> {
+                    if (row.operatorName != name || row.deviceName != request.deviceName) {
+                        c.prepareStatement(
+                            "UPDATE bind_requests SET operator_name=?, device_name=? WHERE device_id=? AND status='pending'"
+                        ).use { ps ->
+                            ps.setString(1, name); ps.setString(2, request.deviceName); ps.setString(3, request.deviceId)
+                            ps.executeUpdate()
+                        }
+                    }
+                    BindOutcome.Pending
+                }
+                "rejected" -> {
+                    if (request.resubmit) {
+                        resetPendingBind(c, request.deviceId, name, request.deviceName, now)
+                        BindOutcome.Pending
+                    } else {
+                        BindOutcome.Rejected
+                    }
+                }
+                else -> BindOutcome.Conflict
+            }
         }
+    }
+
+    private fun insertPendingBind(c: Connection, deviceId: String, name: String, deviceName: String, keyHash: String, now: Long) {
+        c.prepareStatement(
+            """INSERT OR REPLACE INTO bind_requests(device_id, operator_name, device_name, status, key_hash, token, created_at, resolved_at)
+               VALUES(?,?,?,'pending',?,NULL,?,NULL)"""
+        ).use { ps ->
+            ps.setString(1, deviceId); ps.setString(2, name); ps.setString(3, deviceName)
+            ps.setString(4, keyHash); ps.setLong(5, now); ps.executeUpdate()
+        }
+    }
+
+    private fun resetPendingBind(c: Connection, deviceId: String, name: String, deviceName: String, now: Long) {
+        c.prepareStatement(
+            """UPDATE bind_requests SET operator_name=?, device_name=?, status='pending', token=NULL,
+                      created_at=?, resolved_at=NULL WHERE device_id=?"""
+        ).use { ps ->
+            ps.setString(1, name); ps.setString(2, deviceName); ps.setLong(3, now)
+            ps.setString(4, deviceId); ps.executeUpdate()
+        }
+    }
+
+    private fun operatorIdByName(c: Connection, name: String): String? =
+        c.prepareStatement("SELECT id FROM operators WHERE name=?").use { ps ->
+            ps.setString(1, name)
+            ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
+        }
+
+    /**
+     * 管理员批准绑定申请：操作人创建/设备更新/旧 Token 吊销/新 Token 创建/申请状态更新
+     * 全部在同一个 SQLite 事务内；重复批准（状态已不是 pending）直接返回 false。
+     */
+    fun approveBind(deviceId: String): Boolean = synchronized(this) {
+        // 事务外取 serverId（会写 meta；不能在事务连接内另开连接写库，否则 SQLITE_BUSY）
+        val sid = serverId()
+        connect().use { c ->
+            c.autoCommit = false
+            try {
+                val row = c.prepareStatement(
+                    "SELECT operator_name, device_name, status FROM bind_requests WHERE device_id=?"
+                ).use { ps ->
+                    ps.setString(1, deviceId)
+                    ps.executeQuery().use { rs ->
+                        if (!rs.next()) null else Triple(rs.getString(1), rs.getString(2), rs.getString(3))
+                    }
+                }
+                if (row == null || row.third != "pending") {
+                    c.rollback()
+                    return@synchronized false
+                }
+                val now = System.currentTimeMillis()
+                val response = issueBinding(
+                    c, row.first, deviceId, row.second, now,
+                    revokeOldTokens = true, serverId = sid
+                )
+                val updated = c.prepareStatement(
+                    "UPDATE bind_requests SET status='approved', token=?, resolved_at=? WHERE device_id=? AND status='pending'"
+                ).use { ps ->
+                    ps.setString(1, response.token); ps.setLong(2, now); ps.setString(3, deviceId)
+                    ps.executeUpdate()
+                }
+                if (updated != 1) {
+                    c.rollback()
+                    return@synchronized false
+                }
+                c.commit()
+                true
+            } catch (e: Exception) {
+                runCatching { c.rollback() }
+                throw e
+            }
+        }
+    }
+
+    fun rejectBind(deviceId: String): Boolean = synchronized(this) {
+        connect().use { c ->
+            c.prepareStatement(
+                "UPDATE bind_requests SET status='rejected', resolved_at=? WHERE device_id=? AND status='pending'"
+            ).use { ps ->
+                ps.setLong(1, System.currentTimeMillis()); ps.setString(2, deviceId)
+                ps.executeUpdate() == 1
+            }
+        }
+    }
+
+    fun pendingBinds(): List<PendingBindRow> = synchronized(this) {
+        connect().use { c ->
+            c.createStatement().use { st ->
+                st.executeQuery(
+                    "SELECT device_id, operator_name, device_name, created_at FROM bind_requests WHERE status='pending' ORDER BY created_at"
+                ).use { rs ->
+                    val list = mutableListOf<PendingBindRow>()
+                    while (rs.next()) {
+                        list += PendingBindRow(rs.getString(1), rs.getString(2), rs.getString(3), rs.getLong(4))
+                    }
+                    list
+                }
+            }
+        }
+    }
+
+    /** 共用：建/取操作人 → 写设备与设备历史 → （可选）吊销旧 token → 发新 token */
+    private fun issueBinding(
+        c: Connection,
+        name: String,
+        deviceId: String,
+        deviceName: String,
+        now: Long,
+        revokeOldTokens: Boolean,
+        serverId: String
+    ): BindResponse {
+        val operatorId = operatorIdByName(c, name) ?: run {
+            val id = UUID.randomUUID().toString()
+            c.prepareStatement("INSERT INTO operators(id,name,created_at) VALUES(?,?,?)").use { ps ->
+                ps.setString(1, id); ps.setString(2, name); ps.setLong(3, now); ps.executeUpdate()
+            }
+            id
+        }
+
+        c.prepareStatement(
+            """INSERT INTO devices(device_id,operator_id,device_name,bound_at,last_seen)
+               VALUES(?,?,?,?,?)
+               ON CONFLICT(device_id) DO UPDATE SET
+                 operator_id=excluded.operator_id,
+                 device_name=excluded.device_name,
+                 last_seen=excluded.last_seen"""
+        ).use { ps ->
+            ps.setString(1, deviceId); ps.setString(2, operatorId); ps.setString(3, deviceName)
+            ps.setLong(4, now); ps.setLong(5, now); ps.executeUpdate()
+        }
+
+        c.prepareStatement(
+            """INSERT INTO device_history(operator_id,device_id,device_name,first_seen,last_seen)
+               VALUES(?,?,?,?,?)
+               ON CONFLICT(operator_id,device_id) DO UPDATE SET
+                 device_name=excluded.device_name,
+                 last_seen=excluded.last_seen"""
+        ).use { ps ->
+            ps.setString(1, operatorId); ps.setString(2, deviceId); ps.setString(3, deviceName)
+            ps.setLong(4, now); ps.setLong(5, now); ps.executeUpdate()
+        }
+
+        if (revokeOldTokens) {
+            c.prepareStatement("DELETE FROM tokens WHERE device_id=?").use { ps ->
+                ps.setString(1, deviceId); ps.executeUpdate()
+            }
+        }
+
+        val token = UUID.randomUUID().toString().replace("-", "") +
+            UUID.randomUUID().toString().replace("-", "")
+        c.prepareStatement(
+            "INSERT INTO tokens(token,account_id,device_id,device_name,created_at) VALUES(?,?,?,?,?)"
+        ).use { ps ->
+            ps.setString(1, token); ps.setString(2, operatorId); ps.setString(3, deviceId)
+            ps.setString(4, deviceName); ps.setLong(5, now); ps.executeUpdate()
+        }
+        return BindResponse(token, operatorId, name, serverId)
     }
 
     /** token -> 操作人（并刷新设备最后在线时间） */
@@ -737,6 +937,10 @@ class Db(private val path: String) {
             c.prepareStatement("DELETE FROM tokens WHERE device_id=?").use { ps ->
                 ps.setString(1, deviceId); ps.executeUpdate()
             }
+            // 同时清掉绑定申请，避免解绑后还能用旧申请换回 token
+            c.prepareStatement("DELETE FROM bind_requests WHERE device_id=?").use { ps ->
+                ps.setString(1, deviceId); ps.executeUpdate()
+            }
         }
         Unit
     }
@@ -755,6 +959,16 @@ class Db(private val path: String) {
         connect().use { c ->
             c.prepareStatement("INSERT OR REPLACE INTO meta(key,value) VALUES('adminPassword',?)").use { ps ->
                 ps.setString(1, "$salt:$hash"); ps.executeUpdate()
+            }
+        }
+        Unit
+    }
+
+    /** 存完整口令哈希记录（PBKDF2 新格式或历史格式） */
+    fun setAdminPasswordHash(record: String) = synchronized(this) {
+        connect().use { c ->
+            c.prepareStatement("INSERT OR REPLACE INTO meta(key,value) VALUES('adminPassword',?)").use { ps ->
+                ps.setString(1, record); ps.executeUpdate()
             }
         }
         Unit

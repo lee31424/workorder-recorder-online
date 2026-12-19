@@ -153,8 +153,35 @@ data class ExportDocument(
 data class BindRequest(
     val operatorName: String,
     val deviceId: String,
-    val deviceName: String = ""
+    val deviceName: String = "",
+    /** 新版 App 的申请密钥（旧版 App / 旧服务端忽略该字段） */
+    val requestKey: String = "",
+    /** 被拒绝后由用户主动重新申请时置 true；轮询时不置 */
+    val resubmit: Boolean = false
 )
+
+/** 等待管理员审批（HTTP 202） */
+@Serializable
+data class BindPendingResponse(
+    val status: String = "pending"
+)
+
+/** 后台「待审批绑定申请」一行 */
+data class PendingBindRow(
+    val deviceId: String,
+    val operatorName: String,
+    val deviceName: String,
+    val createdAt: Long
+)
+
+/** /v1/bind 的内部结果（不直接序列化） */
+sealed interface BindOutcome {
+    data class Approved(val response: BindResponse) : BindOutcome
+    data object Pending : BindOutcome
+    data object Rejected : BindOutcome
+    data object Conflict : BindOutcome
+    data object NeedsKey : BindOutcome
+}
 
 @Serializable
 data class BindResponse(

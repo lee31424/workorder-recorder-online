@@ -3,6 +3,8 @@ package com.heating.repair.data.sync
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import java.security.SecureRandom
+import java.util.Base64
 
 /** 同步配置与状态（本地保存） */
 class SyncPrefs(context: Context) {
@@ -66,6 +68,22 @@ class SyncPrefs(context: Context) {
         it.copy(enabled = false, token = "", operatorName = "", serverId = "", lastSeq = 0, lastError = "")
     }
 
+    /**
+     * 本机安装的绑定申请密钥（32 字节随机，Base64URL）。
+     * 首次申请时生成并持久化；之后所有重复提交、重启、更换操作人都复用同一个密钥。
+     * 只在清除应用数据/卸载后才会换新；不随"解除绑定"或"绑定成功"清除。
+     */
+    @Synchronized
+    fun bindRequestKey(): String {
+        val existing = prefs.getString(KEY_BIND_REQUEST_KEY, "").orEmpty()
+        if (existing.isNotBlank()) return existing
+        val bytes = ByteArray(32)
+        SecureRandom().nextBytes(bytes)
+        val created = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        prefs.edit().putString(KEY_BIND_REQUEST_KEY, created).apply()
+        return created
+    }
+
     private fun update(transform: (SyncState) -> SyncState) {
         val next = transform(_state.value)
         prefs.edit()
@@ -90,5 +108,6 @@ class SyncPrefs(context: Context) {
         const val KEY_LAST_SEQ = "last_seq"
         const val KEY_LAST_SYNC = "last_sync_at"
         const val KEY_ERROR = "last_error"
+        const val KEY_BIND_REQUEST_KEY = "bind_request_key"
     }
 }

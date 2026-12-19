@@ -172,7 +172,34 @@ fun SyncScreen(onBack: () -> Unit) {
                 }
             }
 
-            if (!state.paired || editingOperator) {
+            if (viewModel.waitingApproval) {
+                Spacer(Modifier.height(10.dp))
+                SectionLabel("绑定申请")
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text("已提交申请，等待管理员批准", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "操作人：${operatorName.ifBlank { state.operatorName }} · 设备 ${app.graph.deviceId.take(8)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "请管理员在后台「待审批绑定申请」中点击批准；批准后这里会自动完成绑定。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(onClick = viewModel::cancelBind) { Text("取消申请") }
+                    }
+                }
+            }
+
+            if (!viewModel.waitingApproval && (!state.paired || editingOperator)) {
                 SectionLabel("操作人")
                 OutlinedTextField(
                     value = operatorName,
@@ -195,6 +222,7 @@ fun SyncScreen(onBack: () -> Unit) {
                         when {
                             viewModel.busy -> "绑定中…"
                             state.paired -> "保存并重新绑定"
+                            viewModel.needsResubmit -> "重新申请"
                             else -> "绑定"
                         }
                     )

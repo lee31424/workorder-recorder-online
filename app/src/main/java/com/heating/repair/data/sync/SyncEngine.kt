@@ -24,10 +24,13 @@ class SyncEngine(
     private val prefs: SyncPrefs,
     private val api: SyncApi,
     private val deviceId: String,
-    private val deviceName: String
+    private val deviceName: String,
+    scope: kotlinx.coroutines.CoroutineScope
 ) {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    /** 共享同步任务闸门：独立 scope，不依附调用者；并发触发时合并为一轮 */
+    private val syncGate = SyncGate<Result<SyncReport>>(scope)
 
     companion object {
         private val FIELDS = listOf(
@@ -38,13 +41,24 @@ class SyncEngine(
         )
     }
 
-    /** 绑定操作人：手动输入姓名 + 本机机器码，服务端记住对应关系 */
-    suspend fun bind(baseUrl: String, operatorName: String): Result<SyncPrefs.SyncState> {
+    /**
+     * 提交绑定申请 / 轮询审批结果（同一接口）。
+     * 通过时保存 token；等待审批返回 Pending；被拒绝返回 Rejected 消息。
+     */
+    suspend fun bind(
+        baseUrl: String,
+        operatorName: String,
+        requestKey: String,
+        resubmit: Boolean = false
+    ): Result<BindOutcome> {
         if (operatorName.isBlank()) return Result.failure(IllegalArgumentException("请填写操作人姓名"))
-        val response = api.bind(baseUrl, operatorName, deviceId, deviceName)
-            .getOrElse { return Result.failure(it) }
-        prefs.saveBind(baseUrl, response.token, response.operatorName, response.serverId)
-        return Result.success(prefs.state.value)
+        return api.bind(baseUrl, operatorName, deviceId, deviceName, requestKey, resubmit)
+            .onSuccess { outcome ->
+                if (outcome is BindOutcome.Approved) {
+                    val response = outcome.response
+                    prefs.saveBind(baseUrl, response.token, response.operatorName, response.serverId)
+                }
+            }
     }
 
     suspend fun syncNow(): Result<SyncReport> {
@@ -52,18 +66,21 @@ class SyncEngine(
         if (!state.enabled) return Result.failure(IllegalStateException("同步未开启"))
         if (!state.paired) return Result.failure(IllegalStateException("还没配对"))
 
-        return runCatching {
-            val pushReport = pushPending(state.baseUrl, state.token)
-            val pullReport = pullChanges(state.baseUrl, state.token)
-            prefs.markSynced()
-            SyncReport(
-                pushed = pushReport.pushed,
-                pulled = pullReport.pulled,
-                conflicts = pushReport.conflicts + pullReport.conflicts,
-                skipped = pushReport.skipped,
-                message = "推送 ${pushReport.pushed} 条，拉取 ${pullReport.pulled} 条，冲突 ${pushReport.conflicts + pullReport.conflicts} 条"
-            )
-        }.onFailure { prefs.setError(it.message ?: "同步失败") }
+        // 并发调用合并为一轮共享任务；调用者取消不影响共享任务
+        return syncGate.run {
+            runCatching {
+                val pushReport = pushPending(state.baseUrl, state.token)
+                val pullReport = pullChanges(state.baseUrl, state.token)
+                prefs.markSynced()
+                SyncReport(
+                    pushed = pushReport.pushed,
+                    pulled = pullReport.pulled,
+                    conflicts = pushReport.conflicts + pullReport.conflicts,
+                    skipped = pushReport.skipped,
+                    message = "推送 ${pushReport.pushed} 条，拉取 ${pullReport.pulled} 条，冲突 ${pushReport.conflicts + pullReport.conflicts} 条"
+                )
+            }.onFailure { prefs.setError(it.message ?: "同步失败") }
+        }
     }
 
     // ---------------- push ----------------

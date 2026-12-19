@@ -11,18 +11,47 @@ import com.heating.repair.model.VisitResult
 import com.heating.repair.util.TextClean
 import com.heating.repair.util.VisitTime
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * 工单仓库：所有写操作在这里统一补 updatedAt / rev / deviceId 并写历史。
  * UI 层只和它打交道，不直接碰 DAO。
+ *
+ * 数据可靠性：
+ * - 每个公开写操作都在同一个 Room 事务内完成（工单写入 + 操作历史同进同退）；
+ * - 写操作之间用 writeMutex 串行化，避免同进程内两次读改写交错；
+ * - 同步写入（拉取/标记已同步）也走事务与写互斥，但不触发本地改动通知；
+ * - 本地改动通知只在事务提交成功后发出一次。
  */
 class TicketRepository(
     private val ticketDao: TicketDao,
     private val historyDao: HistoryDao,
     private val deviceId: String,
     private val operatorProvider: () -> String = { "" },
-    private val clock: () -> Long = System::currentTimeMillis
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val transactionRunner: TransactionRunner = NoOpTransactionRunner
 ) {
+
+    private val writeMutex = Mutex()
+
+    private val _mutations = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+
+    /** 本地发生了写入（建单/改单/删单），用于触发即时同步 */
+    val mutations: SharedFlow<Unit> = _mutations
+
+    private fun notifyMutation() {
+        _mutations.tryEmit(Unit)
+    }
+
+    /** 在写互斥 + 事务内执行；提交成功后才按需通知本地改动 */
+    private suspend fun <T> write(notify: Boolean, block: suspend () -> T): T {
+        val result = writeMutex.withLock { transactionRunner.run(block) }
+        if (notify) notifyMutation()
+        return result
+    }
 
     fun observeActive(): Flow<List<TicketEntity>> = ticketDao.observeActive()
     fun observeDeleted(): Flow<List<TicketEntity>> = ticketDao.observeDeleted()
@@ -38,7 +67,7 @@ class TicketRepository(
     suspend fun existingFingerprints(): Set<String> =
         ticketDao.findAllActive().map { it.fingerprint() }.toSet()
 
-    /** 批量新建（导入确认后调用） */
+    /** 批量新建（导入确认后调用）：工单与创建历史在同一事务内 */
     suspend fun createTickets(tickets: List<TicketEntity>, source: TicketSource): Int {
         if (tickets.isEmpty()) return 0
         val now = clock()
@@ -55,7 +84,6 @@ class TicketRepository(
                 syncState = SYNC_DIRTY
             )
         }
-        ticketDao.upsertAll(prepared)
         val histories = prepared.map {
             HistoryEntity(
                 ticketId = it.id,
@@ -65,11 +93,14 @@ class TicketRepository(
                 createdAt = now
             )
         }
-        insertHistoryAll(histories)
-        return prepared.size
+        return write(notify = true) {
+            ticketDao.upsertAll(prepared)
+            insertHistoryRows(histories)
+            prepared.size
+        }
     }
 
-    /** 详情页保存：按字段 diff 写历史 */
+    /** 详情页保存：按字段 diff 写历史；工单与历史同一事务 */
     suspend fun saveEdits(original: TicketEntity, edited: TicketEntity) {
         val cleaned = edited.copy(
             contactNote = TextClean.note(edited.contactNote),
@@ -85,7 +116,6 @@ class TicketRepository(
             deviceId = deviceId,
             syncState = SYNC_DIRTY
         )
-        ticketDao.upsert(saved)
         val histories = changes.map { change ->
             val action = when (change.field) {
                 FIELD_STATUS -> HistoryAction.STATUS
@@ -107,67 +137,74 @@ class TicketRepository(
                 createdAt = now
             )
         }
-        insertHistoryAll(histories)
+        write(notify = true) {
+            ticketDao.upsert(saved)
+            insertHistoryRows(histories)
+        }
     }
 
     suspend fun setStatus(id: String, status: TicketStatus) {
-        val ticket = ticketDao.findById(id) ?: return
-        if (ticket.status == status) return
-        val now = clock()
-        val completedAt = when {
-            status.isDone -> now
-            else -> null
+        write(notify = true) {
+            val ticket = ticketDao.findById(id) ?: return@write
+            if (ticket.status == status) return@write
+            val now = clock()
+            val completedAt = when {
+                status.isDone -> now
+                else -> null
+            }
+            ticketDao.upsert(
+                ticket.copy(
+                    status = status,
+                    completedAt = completedAt,
+                    updatedAt = now,
+                    rev = ticket.rev + 1,
+                    deviceId = deviceId,
+                    syncState = SYNC_DIRTY
+                )
+            )
+            insertHistoryRow(
+                HistoryEntity(
+                    ticketId = id,
+                    action = HistoryAction.STATUS.name,
+                    detail = "状态：${ticket.status.label} → ${status.label}",
+                    fieldName = FIELD_STATUS,
+                    before = ticket.status.label,
+                    after = status.label,
+                    deviceId = deviceId,
+                    createdAt = now
+                )
+            )
         }
-        ticketDao.upsert(
-            ticket.copy(
-                status = status,
-                completedAt = completedAt,
-                updatedAt = now,
-                rev = ticket.rev + 1,
-                deviceId = deviceId,
-                syncState = SYNC_DIRTY
-            )
-        )
-        insertHistory(
-            HistoryEntity(
-                ticketId = id,
-                action = HistoryAction.STATUS.name,
-                detail = "状态：${ticket.status.label} → ${status.label}",
-                fieldName = FIELD_STATUS,
-                before = ticket.status.label,
-                after = status.label,
-                deviceId = deviceId,
-                createdAt = now
-            )
-        )
     }
 
     suspend fun setContactNote(id: String, note: String) {
-        val ticket = ticketDao.findById(id) ?: return
-        val cleanNote = TextClean.note(note)
-        if (ticket.contactNote == cleanNote) return
-        val now = clock()
-        ticketDao.upsert(
-            ticket.copy(
-                contactNote = cleanNote,
-                updatedAt = now,
-                rev = ticket.rev + 1,
-                deviceId = deviceId,
-                syncState = SYNC_DIRTY
+        write(notify = true) {
+            val ticket = ticketDao.findById(id) ?: return@write
+            val cleanNote = TextClean.note(note)
+            if (ticket.contactNote == cleanNote) return@write
+            val now = clock()
+            ticketDao.upsert(
+                ticket.copy(
+                    contactNote = cleanNote,
+                    updatedAt = now,
+                    rev = ticket.rev + 1,
+                    deviceId = deviceId,
+                    syncState = SYNC_DIRTY
+                )
             )
-        )
-        insertHistory(
-            HistoryEntity(
-                ticketId = id,
-                action = HistoryAction.NOTE.name,
-                detail = "联系备注：${cleanNote.ifBlank { "（清空）" }}",
-                fieldName = FIELD_CONTACT_NOTE,
-                before = ticket.contactNote,
-                after = cleanNote,
-                deviceId = deviceId,
-                createdAt = now
+            insertHistoryRow(
+                HistoryEntity(
+                    ticketId = id,
+                    action = HistoryAction.NOTE.name,
+                    detail = "联系备注：${cleanNote.ifBlank { "（清空）" }}",
+                    fieldName = FIELD_CONTACT_NOTE,
+                    before = ticket.contactNote,
+                    after = cleanNote,
+                    deviceId = deviceId,
+                    createdAt = now
+                )
             )
-        )
+        }
     }
 
     /** 重复工单查询：返回匹配到的已有工单（按创建时间倒序） */
@@ -183,30 +220,32 @@ class TicketRepository(
 
     /** 设置上门时间（null 表示清空） */
     suspend fun setVisitAt(id: String, visitAt: Long?) {
-        val ticket = ticketDao.findById(id) ?: return
-        if (ticket.visitAt == visitAt) return
-        val now = clock()
-        ticketDao.upsert(
-            ticket.copy(
-                visitAt = visitAt,
-                updatedAt = now,
-                rev = ticket.rev + 1,
-                deviceId = deviceId,
-                syncState = SYNC_DIRTY
+        write(notify = true) {
+            val ticket = ticketDao.findById(id) ?: return@write
+            if (ticket.visitAt == visitAt) return@write
+            val now = clock()
+            ticketDao.upsert(
+                ticket.copy(
+                    visitAt = visitAt,
+                    updatedAt = now,
+                    rev = ticket.rev + 1,
+                    deviceId = deviceId,
+                    syncState = SYNC_DIRTY
+                )
             )
-        )
-        insertHistory(
-            HistoryEntity(
-                ticketId = id,
-                action = HistoryAction.EDIT.name,
-                detail = "上门时间：${VisitTime.label(visitAt).ifBlank { "（清空）" }}",
-                fieldName = FIELD_VISIT_AT,
-                before = VisitTime.label(ticket.visitAt),
-                after = VisitTime.label(visitAt),
-                deviceId = deviceId,
-                createdAt = now
+            insertHistoryRow(
+                HistoryEntity(
+                    ticketId = id,
+                    action = HistoryAction.EDIT.name,
+                    detail = "上门时间：${VisitTime.label(visitAt).ifBlank { "（清空）" }}",
+                    fieldName = FIELD_VISIT_AT,
+                    before = VisitTime.label(ticket.visitAt),
+                    after = VisitTime.label(visitAt),
+                    deviceId = deviceId,
+                    createdAt = now
+                )
             )
-        )
+        }
     }
 
     /**
@@ -214,118 +253,119 @@ class TicketRepository(
      * result 为空时不做任何事（界面强制要求选择）。
      */
     suspend fun completeWithResult(id: String, result: VisitResult, note: String = "") {
-        val ticket = ticketDao.findById(id) ?: return
-        val now = clock()
-        val cleanNote = TextClean.note(note)
-        val wasDone = ticket.status.isDone
-        ticketDao.upsert(
-            ticket.copy(
-                status = TicketStatus.DONE,
-                completedAt = ticket.completedAt ?: now,
-                resultType = result,
-                resultNote = cleanNote,
-                updatedAt = now,
-                rev = ticket.rev + 1,
-                deviceId = deviceId,
-                syncState = SYNC_DIRTY
-            )
-        )
-        val resultText = if (result == VisitResult.CUSTOM) {
-            cleanNote.ifBlank { result.label }
-        } else {
-            result.label
-        }
-        if (!wasDone) {
-            insertHistory(
-                HistoryEntity(
-                    ticketId = id,
-                    action = HistoryAction.STATUS.name,
-                    detail = "状态：${ticket.status.label} → ${TicketStatus.DONE.label}；处理结果：$resultText",
-                    fieldName = FIELD_STATUS,
-                    before = ticket.status.label,
-                    after = TicketStatus.DONE.label,
+        write(notify = true) {
+            val ticket = ticketDao.findById(id) ?: return@write
+            val now = clock()
+            val cleanNote = TextClean.note(note)
+            val wasDone = ticket.status.isDone
+            ticketDao.upsert(
+                ticket.copy(
+                    status = TicketStatus.DONE,
+                    completedAt = ticket.completedAt ?: now,
+                    resultType = result,
+                    resultNote = cleanNote,
+                    updatedAt = now,
+                    rev = ticket.rev + 1,
                     deviceId = deviceId,
-                    createdAt = now
+                    syncState = SYNC_DIRTY
                 )
             )
-        } else {
-            insertHistory(
-                HistoryEntity(
-                    ticketId = id,
-                    action = HistoryAction.EDIT.name,
-                    detail = "处理结果：${ticket.resultText.ifBlank { "（空）" }} → $resultText",
-                    fieldName = FIELD_RESULT,
-                    before = ticket.resultText,
-                    after = resultText,
-                    deviceId = deviceId,
-                    createdAt = now
+            val resultText = if (result == VisitResult.CUSTOM) {
+                cleanNote.ifBlank { result.label }
+            } else {
+                result.label
+            }
+            if (!wasDone) {
+                insertHistoryRow(
+                    HistoryEntity(
+                        ticketId = id,
+                        action = HistoryAction.STATUS.name,
+                        detail = "状态：${ticket.status.label} → ${TicketStatus.DONE.label}；处理结果：$resultText",
+                        fieldName = FIELD_STATUS,
+                        before = ticket.status.label,
+                        after = TicketStatus.DONE.label,
+                        deviceId = deviceId,
+                        createdAt = now
+                    )
                 )
-            )
+            } else {
+                insertHistoryRow(
+                    HistoryEntity(
+                        ticketId = id,
+                        action = HistoryAction.EDIT.name,
+                        detail = "处理结果：${ticket.resultText.ifBlank { "（空）" }} → $resultText",
+                        fieldName = FIELD_RESULT,
+                        before = ticket.resultText,
+                        after = resultText,
+                        deviceId = deviceId,
+                        createdAt = now
+                    )
+                )
+            }
         }
     }
 
     /** 拨号动作留痕（不计入工单 rev） */
     suspend fun logCall(id: String) {
-        insertHistory(
-            HistoryEntity(
-                ticketId = id,
-                action = HistoryAction.CONTACT.name,
-                detail = "拨打了业主电话",
-                deviceId = deviceId,
-                createdAt = clock()
+        write(notify = true) {
+            insertHistoryRow(
+                HistoryEntity(
+                    ticketId = id,
+                    action = HistoryAction.CONTACT.name,
+                    detail = "拨打了业主电话",
+                    deviceId = deviceId,
+                    createdAt = clock()
+                )
             )
-        )
+        }
     }
 
     suspend fun softDelete(id: String) {
-        val ticket = ticketDao.findById(id) ?: return
-        val now = clock()
-        ticketDao.softDelete(id, now)
-        insertHistory(
-            HistoryEntity(
-                ticketId = id,
-                action = HistoryAction.DELETE.name,
-                detail = "删除工单（可在最近删除中恢复）",
-                deviceId = deviceId,
-                createdAt = now
+        write(notify = true) {
+            val now = clock()
+            ticketDao.softDelete(id, now)
+            insertHistoryRow(
+                HistoryEntity(
+                    ticketId = id,
+                    action = HistoryAction.DELETE.name,
+                    detail = "删除工单（可在最近删除中恢复）",
+                    deviceId = deviceId,
+                    createdAt = now
+                )
             )
-        )
-        @Suppress("UNUSED_VARIABLE")
-        val untouched = ticket.id
+        }
     }
 
     suspend fun restore(id: String) {
-        val ticket = ticketDao.findById(id) ?: return
-        val now = clock()
-        ticketDao.restore(id, now)
-        insertHistory(
-            HistoryEntity(
-                ticketId = id,
-                action = HistoryAction.RESTORE.name,
-                detail = "恢复工单",
-                deviceId = deviceId,
-                createdAt = now
+        write(notify = true) {
+            val now = clock()
+            ticketDao.restore(id, now)
+            insertHistoryRow(
+                HistoryEntity(
+                    ticketId = id,
+                    action = HistoryAction.RESTORE.name,
+                    detail = "恢复工单",
+                    deviceId = deviceId,
+                    createdAt = now
+                )
             )
-        )
-        @Suppress("UNUSED_VARIABLE")
-        val untouched = ticket.id
+        }
     }
 
-    /** 永久删除（最近删除页使用） */
+    /** 永久删除（最近删除页使用；目前仅删本机记录，不同步到其他设备） */
     suspend fun hardDelete(id: String) {
-        val ticket = ticketDao.findById(id) ?: return
-        ticketDao.deleteById(id)
-        insertHistory(
-            HistoryEntity(
-                ticketId = id,
-                action = HistoryAction.DELETE.name,
-                detail = "永久删除工单（不可恢复）",
-                deviceId = deviceId,
-                createdAt = clock()
+        write(notify = true) {
+            ticketDao.deleteById(id)
+            insertHistoryRow(
+                HistoryEntity(
+                    ticketId = id,
+                    action = HistoryAction.DELETE.name,
+                    detail = "永久删除工单（不可恢复）",
+                    deviceId = deviceId,
+                    createdAt = clock()
+                )
             )
-        )
-        @Suppress("UNUSED_VARIABLE")
-        val untouched = ticket.id
+        }
     }
 
     suspend fun allTickets(): List<TicketEntity> = ticketDao.findAll()
@@ -340,7 +380,7 @@ class TicketRepository(
         retentionDays: Int = TRASH_RETENTION_DAYS
     ): Int {
         val cutoff = now - retentionDays * DAY_MILLIS
-        return ticketDao.deleteDeletedBefore(cutoff)
+        return write(notify = false) { ticketDao.deleteDeletedBefore(cutoff) }
     }
 
     private data class Change(val field: String, val before: String, val after: String)
@@ -366,7 +406,7 @@ class TicketRepository(
         return result
     }
 
-    // ---------------- 同步支持 ----------------
+    // ---------------- 同步支持（写操作同样走事务 + 写互斥，但不触发本地改动通知） ----------------
 
     suspend fun findRaw(id: String): TicketEntity? = ticketDao.findById(id)
 
@@ -377,46 +417,46 @@ class TicketRepository(
     suspend fun pendingCount(): Int =
         ticketDao.findAll().count { it.syncState != SYNC_SYNCED }
 
-    suspend fun upsertRaw(ticket: TicketEntity) = ticketDao.upsert(ticket)
+    suspend fun upsertRaw(ticket: TicketEntity) {
+        write(notify = false) { ticketDao.upsert(ticket) }
+    }
 
     /** 推送成功后落库：更新版本号与快照，标记已同步 */
     suspend fun markSynced(id: String, newRev: Int, snapshotJson: String) {
-        val ticket = ticketDao.findById(id) ?: return
-        ticketDao.upsert(
-            ticket.copy(
-                rev = newRev,
-                syncState = SYNC_SYNCED,
-                syncedSnapshot = snapshotJson
+        write(notify = false) {
+            val ticket = ticketDao.findById(id) ?: return@write
+            ticketDao.upsert(
+                ticket.copy(
+                    rev = newRev,
+                    syncState = SYNC_SYNCED,
+                    syncedSnapshot = snapshotJson
+                )
             )
-        )
+        }
     }
 
     suspend fun insertRemoteHistory(items: List<HistoryEntity>) {
-        if (items.isNotEmpty()) historyDao.insertAll(items.map { it.copy(synced = true) })
+        if (items.isEmpty()) return
+        write(notify = false) {
+            historyDao.insertAll(items.map { it.copy(synced = true) })
+        }
     }
+
     suspend fun pendingHistory(): List<HistoryEntity> = historyDao.pendingSync()
 
     suspend fun markHistorySynced(ids: List<String>) {
-        if (ids.isNotEmpty()) historyDao.markSynced(ids)
-    }
-    private val _mutations = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 8)
-    /** 本地发生了写入（建单/改单/删单），用于触发即时同步 */
-    val mutations: kotlinx.coroutines.flow.SharedFlow<Unit> = _mutations
-
-    private fun notifyMutation() {
-        _mutations.tryEmit(Unit)
+        if (ids.isEmpty()) return
+        write(notify = false) { historyDao.markSynced(ids) }
     }
 
-    /** 所有历史记录统一补「操作人」 */
-    private suspend fun insertHistory(item: HistoryEntity) {
+    /** 所有历史记录统一补「操作人」（无通知；由外层事务提交后统一通知） */
+    private suspend fun insertHistoryRow(item: HistoryEntity) {
         historyDao.insert(item.copy(operator = operatorProvider()))
-        notifyMutation()
     }
 
-    private suspend fun insertHistoryAll(items: List<HistoryEntity>) {
+    private suspend fun insertHistoryRows(items: List<HistoryEntity>) {
         val op = operatorProvider()
         historyDao.insertAll(items.map { it.copy(operator = op) })
-        notifyMutation()
     }
 
     companion object {

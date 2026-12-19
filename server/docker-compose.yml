@@ -12,6 +12,10 @@ services:
       EXPORT_DIR: /data
       # 管理页密码，务必改掉；可在 NAS 的 .env 文件里设置
       ADMIN_TOKEN: "${ADMIN_TOKEN:-CHANGE_ME}"
+      # 后台登录 Cookie 的 Secure 属性：正式 NAS（HTTPS）部署设 true
+      ADMIN_COOKIE_SECURE: "${ADMIN_COOKIE_SECURE:-false}"
+      # 设备绑定审批：默认开启；应急回滚可设 false 退回旧流程
+      BIND_APPROVAL: "${BIND_APPROVAL:-true}"
     volumes:
       - ./data:/data
     healthcheck:

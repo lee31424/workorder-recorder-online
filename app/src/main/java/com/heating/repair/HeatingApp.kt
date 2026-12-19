@@ -2,8 +2,10 @@ package com.heating.repair
 
 import android.app.Application
 import android.content.Context
+import androidx.room.withTransaction
 import com.heating.repair.data.DeviceIdentity
 import com.heating.repair.data.db.AppDatabase
+import com.heating.repair.data.repo.TransactionRunner
 import com.heating.repair.data.repo.TicketRepository
 import com.heating.repair.data.settings.SettingsRepository
 import com.heating.repair.data.settings.ThemeController
@@ -23,11 +25,16 @@ class AppGraph(context: Context) {
     val database: AppDatabase = AppDatabase.get(context)
     val deviceId: String = DeviceIdentity.getOrCreate(context)
     val syncPrefs: SyncPrefs = SyncPrefs(context)
+    private val roomTransactions = object : TransactionRunner {
+        override suspend fun <T> run(block: suspend () -> T): T =
+            database.withTransaction { block() }
+    }
     val repository: TicketRepository = TicketRepository(
         ticketDao = database.ticketDao(),
         historyDao = database.historyDao(),
         deviceId = deviceId,
-        operatorProvider = { syncPrefs.state.value.operatorName }
+        operatorProvider = { syncPrefs.state.value.operatorName },
+        transactionRunner = roomTransactions
     )
     val settings: SettingsRepository = SettingsRepository(context)
     val theme: ThemeController = ThemeController(context)
@@ -37,7 +44,8 @@ class AppGraph(context: Context) {
         prefs = syncPrefs,
         api = syncApi,
         deviceId = deviceId,
-        deviceName = android.os.Build.MODEL ?: "Android"
+        deviceName = android.os.Build.MODEL ?: "Android",
+        scope = applicationScope
     )
 
     init {

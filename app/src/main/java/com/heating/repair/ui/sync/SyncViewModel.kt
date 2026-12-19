@@ -7,9 +7,13 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.heating.repair.data.repo.TicketRepository
+import com.heating.repair.data.sync.BindOutcome
 import com.heating.repair.data.sync.SyncEngine
 import com.heating.repair.data.sync.SyncPrefs
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class SyncViewModel(
@@ -27,6 +31,16 @@ class SyncViewModel(
     var pendingCount by mutableIntStateOf(0)
         private set
 
+    /** 已提交绑定申请，等待管理员在后台批准 */
+    var waitingApproval by mutableStateOf(false)
+        private set
+
+    /** 上一次申请被拒绝；下次点击绑定需要带 resubmit=true 重新申请 */
+    var needsResubmit by mutableStateOf(false)
+        private set
+
+    private var bindJob: Job? = null
+
     init {
         refreshPending()
     }
@@ -40,7 +54,11 @@ class SyncViewModel(
         prefs.setBaseUrl(url)
     }
 
-    /** 绑定操作人（取代配对码）：手动填姓名即可 */
+    /**
+     * 提交绑定申请并等待管理员审批：
+     * 同一个 /v1/bind 接口轮询（每 2 秒），客户端只带同一个申请密钥；
+     * 管理员批准后下一次轮询直接返回 token。最长等待 5 分钟。
+     */
     fun bind(baseUrl: String, operatorName: String) {
         if (baseUrl.isBlank()) {
             message = "先填写 NAS 地址"
@@ -50,14 +68,72 @@ class SyncViewModel(
             message = "先填写操作人姓名"
             return
         }
+        cancelBindJob()
+        val requestKey = prefs.bindRequestKey()
+        val resubmit = needsResubmit
+        needsResubmit = false
         busy = true
-        viewModelScope.launch {
-            engine.bind(baseUrl, operatorName)
-                .onSuccess { message = "绑定成功：${it.operatorName}" }
-                .onFailure { message = "绑定失败：${it.message}" }
-            busy = false
-            refreshPending()
+        bindJob = viewModelScope.launch {
+            val deadline = System.currentTimeMillis() + MAX_BIND_WAIT_MS
+            var first = true
+            try {
+                while (isActive) {
+                    val result = engine.bind(
+                        baseUrl = baseUrl,
+                        operatorName = operatorName,
+                        requestKey = requestKey,
+                        resubmit = resubmit && first
+                    )
+                    first = false
+                    result.onSuccess { outcome ->
+                        when (outcome) {
+                            is BindOutcome.Approved -> {
+                                busy = false
+                                waitingApproval = false
+                                message = "绑定成功：${outcome.response.operatorName}"
+                                refreshPending()
+                                return@launch
+                            }
+                            BindOutcome.Pending -> {
+                                busy = false
+                                waitingApproval = true
+                            }
+                            is BindOutcome.Rejected -> {
+                                busy = false
+                                waitingApproval = false
+                                needsResubmit = true
+                                message = outcome.message
+                                return@launch
+                            }
+                        }
+                    }.onFailure {
+                        message = "绑定申请失败：${it.message}"
+                    }
+                    if (System.currentTimeMillis() >= deadline) {
+                        busy = false
+                        waitingApproval = false
+                        message = "等待审批超时，可重新提交申请或联系管理员"
+                        return@launch
+                    }
+                    delay(POLL_INTERVAL_MS)
+                }
+            } finally {
+                busy = false
+            }
         }
+    }
+
+    /** 用户取消等待（服务端申请仍保留；再次提交会继续同一个申请） */
+    fun cancelBind() {
+        cancelBindJob()
+        waitingApproval = false
+        busy = false
+        message = "已取消等待；如需绑定请重新提交"
+    }
+
+    private fun cancelBindJob() {
+        bindJob?.cancel()
+        bindJob = null
     }
 
     fun syncNow() {
@@ -76,6 +152,10 @@ class SyncViewModel(
     }
 
     fun unpair() {
+        cancelBindJob()
+        waitingApproval = false
+        busy = false
+        needsResubmit = false
         prefs.unpair()
         message = "已解除绑定，回到纯离线"
         refreshPending()
@@ -89,5 +169,10 @@ class SyncViewModel(
         viewModelScope.launch {
             pendingCount = runCatching { repository.pendingCount() }.getOrDefault(0)
         }
+    }
+
+    private companion object {
+        const val POLL_INTERVAL_MS = 2_000L
+        const val MAX_BIND_WAIT_MS = 5 * 60 * 1000L
     }
 }

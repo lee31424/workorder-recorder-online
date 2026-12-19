@@ -4,13 +4,16 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.install
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.plugins.calllogging.CallLogging
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.plugins.origin
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.receive
+import io.ktor.server.request.receiveParameters
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondRedirect
 import io.ktor.server.response.respondText
@@ -21,7 +24,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
-import java.security.MessageDigest
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -31,15 +34,32 @@ import java.util.UUID
 private val log = LoggerFactory.getLogger("server")
 
 private lateinit var db: Db
+private lateinit var adminAuth: AdminAuth
 
 /** 初始管理口令（来自环境变量）；在后台改过密码后以数据库里的为准 */
 private var bootstrapAdminToken: String = ""
+/** 绑定审批开关：默认开启；应急回滚可设 BIND_APPROVAL=false 退回旧流程 */
+private var bindApprovalEnabled: Boolean = true
+/** 后台 Cookie 是否加 Secure；正式 NAS 部署显式设 ADMIN_COOKIE_SECURE=true */
+private var adminCookieSecure: Boolean = false
+
+private val SECURITY_HEADERS = listOf(
+    "Content-Security-Policy" to
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    "X-Content-Type-Options" to "nosniff",
+    "Referrer-Policy" to "no-referrer",
+    "X-Frame-Options" to "DENY",
+    "Cache-Control" to "no-store"
+)
 
 fun main() {
     val port = System.getenv("PORT")?.toIntOrNull() ?: 8080
     val dbPath = System.getenv("DB_PATH") ?: "./data/sync.db"
     bootstrapAdminToken = System.getenv("ADMIN_TOKEN")?.takeIf { it.isNotBlank() }
         ?: UUID.randomUUID().toString().take(12)
+    bindApprovalEnabled = !System.getenv("BIND_APPROVAL").orEmpty().trim().equals("false", ignoreCase = true)
+    adminCookieSecure = System.getenv("ADMIN_COOKIE_SECURE").orEmpty().trim().equals("true", ignoreCase = true)
+    adminAuth = AdminAuth(secureCookie = adminCookieSecure)
 
     java.io.File(dbPath).parentFile?.mkdirs()
     db = Db(dbPath)
@@ -48,8 +68,9 @@ fun main() {
     log.info("工单助手同步服务启动")
     log.info("数据库: {}", dbPath)
     log.info("serverId: {}", db.serverId())
-    log.info("初始管理口令: {} （可在后台页面修改）", bootstrapAdminToken)
-    log.info("管理页: http://<host>:{}/admin", port)
+    log.info("设备绑定审批: {}", if (bindApprovalEnabled) "开启" else "关闭（旧流程）")
+    log.info("后台 Cookie Secure: {}", adminCookieSecure)
+    log.info("管理页: /admin （凭口令登录）")
     log.info("========================================")
 
     embeddedServer(Netty, port = port, host = "0.0.0.0") {
@@ -72,7 +93,7 @@ fun Application.module() {
         }
         exception<Throwable> { call, cause ->
             log.error("请求异常", cause)
-            call.respond(HttpStatusCode.InternalServerError, ErrorResponse(cause.message ?: "internal error"))
+            call.respond(HttpStatusCode.InternalServerError, ErrorResponse("internal error"))
         }
     }
 
@@ -89,33 +110,62 @@ fun Application.module() {
 
         // ---------------- 首页 ----------------
         get("/") {
-            call.respondText(landingPage(db.serverId(), db.currentSeq()), ContentType.Text.Html)
+            call.respondHtml(landingPage(db.serverId(), db.currentSeq()))
         }
 
         // ---------------- 健康检查 ----------------
         get("/v1/health") {
-            call.respond(HealthResponse(serverId = db.serverId(), version = "1.4.0", seq = db.currentSeq()))
+            call.respond(HealthResponse(serverId = db.serverId(), version = "1.5.0", seq = db.currentSeq()))
         }
 
-        // ---------------- 绑定操作人（取代配对码） ----------------
+        // ---------------- 绑定操作人（审批模式 / 旧流程兼容） ----------------
         post("/v1/bind") {
-            val request = call.receive<BindRequest>()
-            if (request.operatorName.isBlank()) {
-                return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("操作人不能为空"))
+            val request = runCatching { call.receive<BindRequest>() }.getOrElse {
+                return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("请求格式不正确"))
             }
-            val response = db.bind(request)
-            log.info("设备绑定成功 operator={} device={} ({})",
-                response.operatorName, request.deviceId.take(8), request.deviceName)
-            call.respond(response)
+            val operatorName = request.operatorName.trim()
+            if (operatorName.isEmpty() || operatorName.length > 40) {
+                return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("操作人姓名需为 1~40 个字符"))
+            }
+            if (request.deviceId.isBlank() || request.deviceId.length > 128) {
+                return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("设备标识不合法"))
+            }
+            if (request.deviceName.length > 80) {
+                return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("设备名称过长"))
+            }
+            val normalized = request.copy(operatorName = operatorName)
+            if (!bindApprovalEnabled) {
+                val response = db.bind(normalized)
+                log.info("设备绑定成功（旧流程）")
+                return@post call.respond(response)
+            }
+            when (val outcome = db.submitBind(normalized)) {
+                is BindOutcome.Approved -> {
+                    // 只记录结果，不打印操作人、设备名、密钥
+                    log.info("设备取得已批准的绑定")
+                    call.respond(outcome.response)
+                }
+                BindOutcome.Pending -> {
+                    call.respond(HttpStatusCode.Accepted, BindPendingResponse())
+                }
+                BindOutcome.Rejected -> {
+                    call.respond(HttpStatusCode.Forbidden, ErrorResponse("绑定申请已被管理员拒绝，如需重新申请请点击「重新申请」"))
+                }
+                BindOutcome.Conflict -> {
+                    call.respond(HttpStatusCode.Conflict, ErrorResponse("该设备已有其他绑定申请，请联系管理员"))
+                }
+                BindOutcome.NeedsKey -> {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse("缺少有效的申请密钥，请升级 App 后重试"))
+                }
+            }
         }
 
         // ---------------- 拉取增量 ----------------
         get("/v1/changes") {
-            val operator = call.operatorOrNull()
+            call.operatorOrNull()
                 ?: return@get call.respond(HttpStatusCode.Unauthorized, ErrorResponse("未授权"))
             val since = call.request.queryParameters["since"]?.toLongOrNull() ?: 0L
             val limit = (call.request.queryParameters["limit"]?.toIntOrNull() ?: 500).coerceIn(1, 1000)
-            log.debug("changes operator={} since={} limit={}", operator.name, since, limit)
             call.respond(db.changes(since, limit))
         }
 
@@ -128,14 +178,13 @@ fun Application.module() {
             val applied = response.results.count { it.status == "applied" }
             val conflicts = response.results.count { it.status == "conflict" }
             if (applied > 0 || conflicts > 0) {
-                log.info("push device={} ops={} applied={} conflict={}",
-                    request.deviceId.take(8), request.ops.size, applied, conflicts)
+                log.info("push ops={} applied={} conflict={}", request.ops.size, applied, conflicts)
             }
             ChangeBus.publish(response.nextSeq)
             call.respond(response)
         }
 
-        // ---------------- 单张工单状态（打开详情前确认是否已被删除） ----------------
+        // ---------------- 单张工单状态 ----------------
         get("/v1/ticket/{id}") {
             call.operatorOrNull()
                 ?: return@get call.respond(HttpStatusCode.Unauthorized, ErrorResponse("未授权"))
@@ -154,10 +203,8 @@ fun Application.module() {
             if (current > since) {
                 return@get call.respond(WaitResponse(current))
             }
-            // 并发上限：拿不到许可就立刻返回，客户端会自己退避
             if (!ChangeBus.permits.tryAcquire()) {
-                // 返回调用方传入的 since（视为「暂无新变更」），让客户端进入退避，
-                // 避免旧版客户端把「立即返回」当成有变更而空转
+                // 过载时返回调用方传入的 since（视为暂无变更），客户端自行退避
                 kotlinx.coroutines.delay(300)
                 return@get call.respond(WaitResponse(since))
             }
@@ -171,83 +218,187 @@ fun Application.module() {
             call.respond(WaitResponse(changed ?: db.currentSeq()))
         }
 
-        // ---------------- 管理页 ----------------
+        // ---------------- 后台：登录页 / 控制台 ----------------
         get("/admin") {
-            val token = call.request.queryParameters["token"]
-            if (token.isNullOrBlank()) {
-                return@get call.respondText(loginPage(null), ContentType.Text.Html)
+            val session = currentSession(call)
+            if (session == null) {
+                call.respondHtml(loginPage(null))
+                return@get
             }
-            if (!checkAdmin(token)) {
-                return@get call.respondText(
-                    loginPage("口令不正确"), ContentType.Text.Html, HttpStatusCode.Unauthorized
-                )
+            call.respondAdmin(session, call.request.queryParameters["msg"])
+        }
+
+        post("/admin/login") {
+            val ip = call.request.origin.remoteAddress
+            adminAuth.lockRemaining(ip)?.let { remain ->
+                call.response.headers.append("Retry-After", ((remain + 999) / 1000).toString())
+                call.respondHtml(loginPage("登录尝试过多，请稍后再试"), HttpStatusCode.TooManyRequests)
+                return@post
             }
-            val status = call.request.queryParameters["status"]?.takeIf { it.isNotBlank() }
-            val keyword = call.request.queryParameters["q"]?.takeIf { it.isNotBlank() }
-            val includeDeleted = call.request.queryParameters["deleted"] == "1"
-            call.respondText(
-                adminPage(
-                    operators = db.listOperators(),
-                    tickets = db.adminTickets(status, keyword, includeDeleted),
-                    counts = db.ticketCounts(),
-                    token = token,
-                    notice = null,
-                    statusFilter = status,
-                    keyword = keyword.orEmpty(),
-                    includeDeleted = includeDeleted
-                ),
-                ContentType.Text.Html
-            )
+            val params = call.receiveParameters()
+            val password = params["password"].orEmpty()
+            if (password.isNotEmpty() && verifyAdminPassword(password)) {
+                adminAuth.recordSuccess(ip)
+                val (id, _) = adminAuth.newSession()
+                call.response.headers.append("Set-Cookie", sessionCookie(id, AdminAuth.SESSION_TTL_SECONDS))
+                call.respondRedirect("/admin")
+            } else {
+                adminAuth.recordFailure(ip)
+                call.respondHtml(loginPage("口令不正确"), HttpStatusCode.Unauthorized)
+            }
+        }
+
+        post("/admin/logout") {
+            val session = currentSession(call)
+                ?: return@post call.respondRedirect("/admin")
+            val params = call.receiveParameters()
+            if (!csrfMatches(session, params["csrf"])) {
+                call.respondHtml(loginPage("会话校验失败，请重新登录"), HttpStatusCode.Forbidden)
+                return@post
+            }
+            adminAuth.destroy(sessionId(call))
+            call.response.headers.append("Set-Cookie", clearedSessionCookie())
+            call.respondRedirect("/admin?msg=logout")
         }
 
         post("/admin/unbind") {
-            val token = call.request.queryParameters["token"].orEmpty()
-            if (!checkAdmin(token)) return@post call.respondText("unauthorized", status = HttpStatusCode.Unauthorized)
-            val deviceId = call.request.queryParameters["deviceId"].orEmpty()
-            db.unbindDevice(deviceId)
-            call.respondRedirect("/admin?token=$token")
+            val session = currentSession(call)
+                ?: return@post call.respondRedirect("/admin")
+            val params = call.receiveParameters()
+            if (!csrfMatches(session, params["csrf"])) {
+                call.respondHtml(forbiddenPage(), HttpStatusCode.Forbidden)
+                return@post
+            }
+            val deviceId = params["deviceId"].orEmpty()
+            if (deviceId.isNotBlank()) db.unbindDevice(deviceId)
+            call.respondRedirect("/admin?msg=unbound")
         }
 
         post("/admin/password") {
-            val token = call.request.queryParameters["token"].orEmpty()
-            val newPassword = call.request.queryParameters["newPassword"].orEmpty().trim()
-            if (!checkAdmin(token)) return@post call.respondText("unauthorized", status = HttpStatusCode.Unauthorized)
-            if (newPassword.length < 4) {
-                return@post call.respondRedirect("/admin?token=$token&error=short")
+            val session = currentSession(call)
+                ?: return@post call.respondRedirect("/admin")
+            val params = call.receiveParameters()
+            if (!csrfMatches(session, params["csrf"])) {
+                call.respondHtml(forbiddenPage(), HttpStatusCode.Forbidden)
+                return@post
             }
-            val salt = UUID.randomUUID().toString().take(8)
-            db.setAdminPassword(salt, hashPassword(salt, newPassword))
-            log.info("管理口令已被修改")
-            call.respondRedirect("/admin?token=$newPassword&changed=1")
+            val newPassword = params["newPassword"].orEmpty()
+            if (newPassword.length < 8 || newPassword.length > 128) {
+                call.respondRedirect("/admin?msg=short")
+                return@post
+            }
+            db.setAdminPasswordHash(PasswordHasher.hash(newPassword))
+            adminAuth.destroyAll()
+            call.response.headers.append("Set-Cookie", clearedSessionCookie())
+            call.respondRedirect("/admin?msg=changed")
+        }
+
+        post("/admin/bind/approve") {
+            val session = currentSession(call)
+                ?: return@post call.respondRedirect("/admin")
+            val params = call.receiveParameters()
+            if (!csrfMatches(session, params["csrf"])) {
+                call.respondHtml(forbiddenPage(), HttpStatusCode.Forbidden)
+                return@post
+            }
+            val deviceId = params["deviceId"].orEmpty()
+            val ok = deviceId.isNotBlank() && db.approveBind(deviceId)
+            call.respondRedirect("/admin?msg=" + if (ok) "approved" else "bind_gone")
+        }
+
+        post("/admin/bind/reject") {
+            val session = currentSession(call)
+                ?: return@post call.respondRedirect("/admin")
+            val params = call.receiveParameters()
+            if (!csrfMatches(session, params["csrf"])) {
+                call.respondHtml(forbiddenPage(), HttpStatusCode.Forbidden)
+                return@post
+            }
+            val deviceId = params["deviceId"].orEmpty()
+            val ok = deviceId.isNotBlank() && db.rejectBind(deviceId)
+            call.respondRedirect("/admin?msg=" + if (ok) "rejected" else "bind_gone")
         }
     }
 }
 
-// ---------------- 鉴权 ----------------
+// ---------------- 鉴权 / 会话 ----------------
 
-private fun hashPassword(salt: String, password: String): String {
-    val digest = MessageDigest.getInstance("SHA-256")
-    return digest.digest((salt + password).toByteArray(Charsets.UTF_8))
-        .joinToString("") { "%02x".format(it) }
+private suspend fun ApplicationCall.respondHtml(html: String, status: HttpStatusCode = HttpStatusCode.OK) {
+    SECURITY_HEADERS.forEach { (name, value) -> response.headers.append(name, value) }
+    respondText(html, ContentType.Text.Html, status)
 }
 
-private fun checkAdmin(token: String): Boolean {
+private suspend fun ApplicationCall.respondAdmin(session: AdminAuth.Session, msg: String?) {
+    val status = request.queryParameters["status"]?.takeIf { it.isNotBlank() }
+    val keyword = request.queryParameters["q"]?.takeIf { it.isNotBlank() }
+    val includeDeleted = request.queryParameters["deleted"] == "1"
+    respondHtml(
+        adminPage(
+            operators = db.listOperators(),
+            tickets = db.adminTickets(status, keyword, includeDeleted),
+            counts = db.ticketCounts(),
+            pending = db.pendingBinds(),
+            csrf = session.csrf,
+            notice = noticeText(msg),
+            statusFilter = status,
+            keyword = keyword.orEmpty(),
+            includeDeleted = includeDeleted
+        )
+    )
+}
+
+private fun sessionId(call: ApplicationCall): String? {
+    val header = call.request.headers["Cookie"] ?: return null
+    return header.split(';').map { it.trim() }.firstOrNull { it.startsWith(AdminAuth.COOKIE_NAME + "=") }
+        ?.substringAfter('=')
+        ?.takeIf { it.isNotBlank() }
+}
+
+private fun currentSession(call: ApplicationCall): AdminAuth.Session? = adminAuth.session(sessionId(call))
+
+private fun csrfMatches(session: AdminAuth.Session, supplied: String?): Boolean =
+    !supplied.isNullOrBlank() && PasswordHasher.constantTimeEquals(session.csrf, supplied)
+
+private fun sessionCookie(id: String, maxAgeSeconds: Int): String {
+    val secure = if (adminCookieSecure) "; Secure" else ""
+    return "${AdminAuth.COOKIE_NAME}=$id; Path=/admin; Max-Age=$maxAgeSeconds; HttpOnly; SameSite=Strict$secure"
+}
+
+private fun clearedSessionCookie(): String = sessionCookie("", 0)
+
+/** 校验管理口令；旧格式验证通过后就地升级为 PBKDF2。 */
+private fun verifyAdminPassword(password: String): Boolean {
     val record = db.adminPasswordRecord()
-    return if (record == null) {
-        token == bootstrapAdminToken
-    } else {
-        val salt = record.substringBefore(':')
-        val expected = record.substringAfter(':', "")
-        expected == hashPassword(salt, token)
+    if (record == null) {
+        if (bootstrapAdminToken.isEmpty()) return false
+        if (!PasswordHasher.constantTimeEquals(password, bootstrapAdminToken)) return false
+        runCatching { db.setAdminPasswordHash(PasswordHasher.hash(password)) }
+        return true
     }
+    if (!PasswordHasher.verify(password, record)) return false
+    if (!PasswordHasher.isModern(record)) {
+        runCatching { db.setAdminPasswordHash(PasswordHasher.hash(password)) }
+    }
+    return true
 }
 
-private suspend fun io.ktor.server.application.ApplicationCall.operatorOrNull(): OperatorDto? {
+private suspend fun ApplicationCall.operatorOrNull(): OperatorDto? {
     val header = request.headers["Authorization"]?.trim().orEmpty()
     if (!header.startsWith("Bearer ")) return null
     val token = header.removePrefix("Bearer ").trim()
     if (token.isEmpty()) return null
     return db.operatorByToken(token)
+}
+
+private fun noticeText(code: String?): String? = when (code) {
+    "changed" -> "管理口令已更新，请用新口令重新登录"
+    "unbound" -> "设备已解绑"
+    "approved" -> "已批准该绑定申请，设备稍后会拿到新授权"
+    "rejected" -> "已拒绝该绑定申请"
+    "short" -> "新口令至少 8 位"
+    "bind_gone" -> "该申请已处理或不存在"
+    "logout" -> "已退出登录"
+    else -> null
 }
 
 // ---------------- 页面 ----------------
@@ -263,17 +414,16 @@ private fun landingPage(serverId: String, seq: Long): String = """
     </style></head><body>
     <h2>工单助手 · 同步服务</h2>
     <p class="ok">● 服务正在运行</p>
-    <p>serverId：<code>$serverId</code><br>当前序列：<code>$seq</code></p>
+    <p>serverId：<code>${Html.esc(serverId)}</code><br>当前序列：<code>${Html.esc(seq.toString())}</code></p>
     <h3>管理入口</h3>
-    <p>输入管理口令进入后台，可查看已绑定设备、解绑设备、修改管理口令。</p>
-    <form method="get" action="/admin">
-      <input name="token" placeholder="管理口令" size="28" required>
-      <button type="submit">进入后台</button>
+    <p>输入管理口令登录后台，可审批绑定申请、查看工单与设备、解绑设备、修改管理口令。</p>
+    <form method="post" action="/admin/login">
+      <input type="password" name="password" placeholder="管理口令" size="28" required>
+      <button type="submit">登录后台</button>
     </form>
     <hr>
     <p style="color:#888;font-size:13px">
-      手机端「设置 → 同步设置」填服务地址 + <b>操作人姓名</b> 即可绑定，无需配对码。<br>
-      接口：<code>/v1/bind</code> <code>/v1/changes</code> <code>/v1/push</code> <code>/v1/health</code>
+      手机端「设置 → 同步设置」填服务地址 + <b>操作人姓名</b> 即可提交绑定申请，管理员在后台批准后生效。
     </p>
     </body></html>
 """.trimIndent()
@@ -285,12 +435,19 @@ private fun loginPage(error: String?): String = """
     input,button{font-size:16px;padding:8px 10px;border-radius:6px;border:1px solid #ccc}</style>
     </head><body>
     <h2>工单助手 · 管理登录</h2>
-    ${if (error != null) "<p style='color:#c62828'>$error</p>" else ""}
-    <form method="get" action="/admin">
-      <input name="token" placeholder="管理口令" size="28" required>
-      <button type="submit">进入</button>
+    ${if (error != null) "<p style='color:#c62828'>${Html.esc(error)}</p>" else ""}
+    <form method="post" action="/admin/login">
+      <input type="password" name="password" placeholder="管理口令" size="28" required>
+      <button type="submit">登录</button>
     </form>
-    <p style="color:#888;font-size:13px">首次口令来自服务端环境变量 ADMIN_TOKEN，可在后台修改</p>
+    <p style="color:#888;font-size:13px">首次口令来自服务端环境变量 ADMIN_TOKEN；登录后可在后台修改</p>
+    </body></html>
+""".trimIndent()
+
+private fun forbiddenPage(): String = """
+    <html><head><meta charset="utf-8"><title>会话校验失败</title></head><body>
+    <h2>会话校验失败</h2>
+    <p>请返回 <a href="/admin">管理后台</a> 重新登录。</p>
     </body></html>
 """.trimIndent()
 
@@ -301,30 +458,61 @@ private fun adminPage(
     operators: List<OperatorDto>,
     tickets: List<Db.AdminTicketRow>,
     counts: Map<String, Int>,
-    token: String,
+    pending: List<PendingBindRow>,
+    csrf: String,
     notice: String?,
     statusFilter: String?,
     keyword: String,
     includeDeleted: Boolean
 ): String {
+    val csrfField = """<input type="hidden" name="csrf" value="${Html.esc(csrf)}">"""
+
+    val pendingRows = if (pending.isEmpty()) {
+        "<tr><td colspan=5>暂无待审批申请</td></tr>"
+    } else {
+        pending.joinToString("") { p ->
+            """
+            <tr>
+              <td>${Html.esc(p.operatorName)}</td>
+              <td>${Html.esc(p.deviceName.ifBlank { "未知设备" })}</td>
+              <td><code>${Html.esc(p.deviceId.take(8))}</code></td>
+              <td>${formatTime(p.createdAt)}</td>
+              <td>
+                <form method="post" action="/admin/bind/approve" style="display:inline">
+                  $csrfField<input type="hidden" name="deviceId" value="${Html.esc(p.deviceId)}">
+                  <button type="submit">批准</button>
+                </form>
+                <form method="post" action="/admin/bind/reject" style="display:inline">
+                  $csrfField<input type="hidden" name="deviceId" value="${Html.esc(p.deviceId)}">
+                  <button type="submit">拒绝</button>
+                </form>
+              </td>
+            </tr>
+            """.trimIndent()
+        }
+    }
+
     val deviceRows = if (operators.isEmpty()) {
         "<tr><td colspan=6>还没有设备绑定</td></tr>"
     } else {
         operators.joinToString("") { op ->
             val currentIds = op.devices.map { it.deviceId }.toSet()
+            val historyCount = op.historicDevices.count { it.deviceId !in currentIds }
+            val rowSpan = op.devices.size + historyCount
             val currentRows = if (op.devices.isEmpty()) {
-                "<tr><td rowspan=2>${op.name}</td><td colspan=5>（当前无绑定设备）</td></tr>"
+                "<tr><td rowspan=${rowSpan + 1}>${Html.esc(op.name)}</td><td colspan=5>（当前无绑定设备）</td></tr>"
             } else {
                 op.devices.joinToString("") { d ->
                     """
                     <tr>
-                      <td rowspan=${op.devices.size + op.historicDevices.count { it.deviceId !in currentIds }.coerceAtLeast(1)}>${op.name}</td>
-                      <td>${d.deviceName.ifBlank { "未知设备" }}</td>
-                      <td><code>${d.deviceId.take(8)}</code></td>
+                      <td rowspan=$rowSpan>${Html.esc(op.name)}</td>
+                      <td>${Html.esc(d.deviceName.ifBlank { "未知设备" })}</td>
+                      <td><code>${Html.esc(d.deviceId.take(8))}</code></td>
                       <td>${formatTime(d.lastSeen)}</td>
                       <td>当前</td>
                       <td>
-                        <form method="post" action="/admin/unbind?token=$token&deviceId=${d.deviceId}" style="display:inline">
+                        <form method="post" action="/admin/unbind" style="display:inline">
+                          $csrfField<input type="hidden" name="deviceId" value="${Html.esc(d.deviceId)}">
                           <button type="submit">解绑</button>
                         </form>
                       </td>
@@ -335,8 +523,8 @@ private fun adminPage(
             val historyRows = op.historicDevices.filter { it.deviceId !in currentIds }.joinToString("") { d ->
                 """
                 <tr>
-                  <td>${d.deviceName.ifBlank { "未知设备" }}</td>
-                  <td><code>${d.deviceId.take(8)}</code></td>
+                  <td>${Html.esc(d.deviceName.ifBlank { "未知设备" })}</td>
+                  <td><code>${Html.esc(d.deviceId.take(8))}</code></td>
                   <td>${formatTime(d.lastSeen)}</td>
                   <td><span style="color:#888">历史</span></td>
                   <td></td>
@@ -356,15 +544,15 @@ private fun adminPage(
             val deletedTag = if (t.deletedAt != null) " <span style='color:#999'>（已删除）</span>" else ""
             """
             <tr>
-              <td>${t.community} ${t.building} ${t.unit} ${t.room}</td>
-              <td>${t.owner}</td>
-              <td>${t.phone}${if (t.phone2.isBlank()) "" else "<br>" + t.phone2}</td>
-              <td>${escapeHtml(t.content)}</td>
-              <td style="color:$statusColor">${t.status}$deletedTag</td>
-              <td>${resultText(t)}</td>
-              <td>${visitText(t.visitAt)}</td>
-              <td>${t.assignee.ifBlank { "—" }}</td>
-              <td>${row.lastOperator.ifBlank { "—" }}</td>
+              <td>${Html.esc(t.community)} ${Html.esc(t.building)} ${Html.esc(t.unit)} ${Html.esc(t.room)}</td>
+              <td>${Html.esc(t.owner)}</td>
+              <td>${Html.esc(t.phone)}${if (t.phone2.isBlank()) "" else "<br>" + Html.esc(t.phone2)}</td>
+              <td>${Html.esc(t.content)}</td>
+              <td style="color:$statusColor">${Html.esc(t.status)}$deletedTag</td>
+              <td>${Html.esc(resultText(t))}</td>
+              <td>${Html.esc(visitText(t.visitAt))}</td>
+              <td>${Html.esc(t.assignee.ifBlank { "—" })}</td>
+              <td>${Html.esc(row.lastOperator.ifBlank { "—" })}</td>
               <td>${formatTime(t.updatedAt)}</td>
             </tr>
             """.trimIndent()
@@ -373,11 +561,13 @@ private fun adminPage(
 
     val undone = counts["未完成"] ?: 0
     val done = counts["已完成"] ?: 0
+    val keywordEncoded = URLEncoder.encode(keyword, "UTF-8")
+    val encodedFilter = statusFilter?.let { URLEncoder.encode(it, "UTF-8") }.orEmpty()
     fun chip(label: String, value: String): String {
         val active = (statusFilter ?: "") == value
         val style = if (active) "background:#1976d2;color:#fff;border-color:#1976d2" else ""
-        return "<a href=\"/admin?token=$token&status=$value&q=${java.net.URLEncoder.encode(keyword, "UTF-8")}&deleted=${if (includeDeleted) 1 else 0}\" " +
-            "style=\"padding:4px 12px;border:1px solid #ccc;border-radius:14px;text-decoration:none;$style\">$label</a>"
+        return "<a href=\"/admin?status=${URLEncoder.encode(value, "UTF-8")}&q=${keywordEncoded}&deleted=${if (includeDeleted) 1 else 0}\" " +
+            "style=\"padding:4px 12px;border:1px solid #ccc;border-radius:14px;text-decoration:none;$style\">${Html.esc(label)}</a>"
     }
 
     return """
@@ -392,22 +582,31 @@ private fun adminPage(
           .chips a{margin-right:8px}
         </style></head><body>
         <h2>工单助手 · 同步后台</h2>
-        ${if (notice != null) "<p style='color:#2e7d32'>$notice</p>" else ""}
-        <p>serverId：<code>${db.serverId()}</code> · 当前序列：${db.currentSeq()}</p>
+        ${if (notice != null) "<p style='color:#2e7d32'>${Html.esc(notice)}</p>" else ""}
+        <p>serverId：<code>${Html.esc(db.serverId())}</code> · 当前序列：${db.currentSeq()}
+          <form method="post" action="/admin/logout" style="display:inline;margin-left:12px">
+            $csrfField<button type="submit">退出登录</button>
+          </form>
+        </p>
+
+        <h3>待审批绑定申请（${pending.size}）</h3>
+        <table>
+          <tr><th>操作人</th><th>设备</th><th>机器码</th><th>提交时间</th><th>操作</th></tr>
+          $pendingRows
+        </table>
 
         <h3>工单（未完成 $undone · 已完成 $done）</h3>
         <form method="get" action="/admin" style="margin-bottom:10px">
-          <input type="hidden" name="token" value="$token">
-          <input type="hidden" name="status" value="${statusFilter ?: ""}">
-          <input name="q" value="${escapeHtml(keyword)}" placeholder="搜小区 / 房号 / 业主 / 电话 / 内容" size="30">
+          <input type="hidden" name="status" value="${Html.esc(statusFilter ?: "")}">
+          <input name="q" value="${Html.esc(keyword)}" placeholder="搜小区 / 房号 / 业主 / 电话 / 内容" size="30">
           <button type="submit">搜索</button>
-          <a href="/admin?token=$token" style="margin-left:10px">重置</a>
+          <a href="/admin" style="margin-left:10px">重置</a>
         </form>
         <div class="chips" style="margin-bottom:12px">
           ${chip("全部", "")}
           ${chip("未完成", "未完成")}
           ${chip("已完成", "已完成")}
-          <a href="/admin?token=$token&status=${statusFilter ?: ""}&q=${java.net.URLEncoder.encode(keyword, "UTF-8")}&deleted=${if (includeDeleted) 0 else 1}"
+          <a href="/admin?status=$encodedFilter&q=$keywordEncoded&deleted=${if (includeDeleted) 0 else 1}"
              style="padding:4px 12px;border:1px solid #ccc;border-radius:14px;text-decoration:none">
             ${if (includeDeleted) "隐藏已删除" else "显示已删除"}
           </a>
@@ -424,19 +623,16 @@ private fun adminPage(
         </table>
 
         <h3>修改管理口令</h3>
-        <form method="post" action="/admin/password?token=$token">
-          <input name="newPassword" placeholder="新口令（至少 4 位）" required>
+        <form method="post" action="/admin/password">
+          $csrfField
+          <input type="password" name="newPassword" placeholder="新口令（至少 8 位）" required>
           <button type="submit">修改</button>
         </form>
-        <p style="color:#888;font-size:13px">改完后旧口令立即失效，请用新口令登录。</p>
+        <p style="color:#888;font-size:13px">改完后旧口令立即失效，所有登录会话需重新登录。</p>
         </body></html>
     """.trimIndent()
 }
 
-private fun escapeHtml(text: String): String = text
-    .replace("&", "&amp;")
-    .replace("<", "&lt;")
-    .replace(">", "&gt;")
 private fun exportDaily(dir: String) {
     val target = java.io.File(dir)
     target.mkdirs()

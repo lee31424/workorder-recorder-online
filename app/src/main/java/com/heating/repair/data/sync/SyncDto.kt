@@ -60,8 +60,29 @@ data class CommunityDto(
 data class BindRequest(
     val operatorName: String,
     val deviceId: String,
-    val deviceName: String = ""
+    val deviceName: String = "",
+    /** 本次安装生成的随机申请密钥（旧服务端忽略该字段） */
+    val requestKey: String = "",
+    /** 被拒绝后由用户主动重新申请时置 true；等待审批轮询时为 false */
+    val resubmit: Boolean = false
 )
+
+@Serializable
+data class BindPendingResponse(
+    val status: String = "pending"
+)
+
+@Serializable
+data class ErrorResponseDto(
+    val error: String = ""
+)
+
+/** /v1/bind 的客户端结果 */
+sealed interface BindOutcome {
+    data class Approved(val response: BindResponse) : BindOutcome
+    data object Pending : BindOutcome
+    data class Rejected(val message: String) : BindOutcome
+}
 
 @Serializable
 data class BindResponse(

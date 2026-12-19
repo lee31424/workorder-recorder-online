@@ -29,23 +29,45 @@ class SyncApi {
         method = "GET"
     ).mapCatching { json.decodeFromString(HealthResponse.serializer(), it) }
 
-    /** 绑定操作人（取代配对码）：只上报操作人姓名 + 机器码 */
+    /**
+     * 提交绑定申请 / 轮询审批结果（同一个接口）：
+     * - 200：已批准，返回 token
+     * - 202：等待管理员审批
+     * - 4xx：被拒绝 / 需要密钥 / 已有其他申请
+     * 旧服务端收到 requestKey 会忽略并直接返回 200，因此新 App 兼容旧服务端。
+     */
     suspend fun bind(
         baseUrl: String,
         operatorName: String,
         deviceId: String,
-        deviceName: String
-    ): Result<BindResponse> {
+        deviceName: String,
+        requestKey: String,
+        resubmit: Boolean = false
+    ): Result<BindOutcome> {
         val payload = json.encodeToString(
             BindRequest.serializer(),
-            BindRequest(operatorName = operatorName.trim(), deviceId = deviceId, deviceName = deviceName)
+            BindRequest(
+                operatorName = operatorName.trim(),
+                deviceId = deviceId,
+                deviceName = deviceName,
+                requestKey = requestKey,
+                resubmit = resubmit
+            )
         )
-        return request(
+        return requestRaw(
             url = "${normalize(baseUrl)}/v1/bind",
             token = null,
             body = payload,
             method = "POST"
-        ).mapCatching { json.decodeFromString(BindResponse.serializer(), it) }
+        ).mapCatching { raw ->
+            when {
+                raw.code == 200 || raw.code == 201 ->
+                    BindOutcome.Approved(json.decodeFromString(BindResponse.serializer(), raw.body))
+                raw.code == 202 -> BindOutcome.Pending
+                raw.code in 400..499 -> BindOutcome.Rejected(bindErrorMessage(raw.body, raw.code))
+                else -> throw IllegalStateException("HTTP ${raw.code}: " + raw.body.take(200))
+            }
+        }
     }
 
     suspend fun changes(baseUrl: String, token: String, since: Long, limit: Int = 500): Result<ChangesResponse> =
@@ -72,7 +94,22 @@ class SyncApi {
         body: String?,
         method: String,
         readTimeoutMs: Long = 15_000L
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<String> = requestRaw(url, token, body, method, readTimeoutMs).mapCatching { raw ->
+        if (raw.code !in 200..299) {
+            throw IllegalStateException("HTTP ${raw.code}: " + raw.body.take(200))
+        }
+        raw.body
+    }
+
+    private data class RawResponse(val code: Int, val body: String)
+
+    private suspend fun requestRaw(
+        url: String,
+        token: String?,
+        body: String?,
+        method: String,
+        readTimeoutMs: Long = 15_000L
+    ): Result<RawResponse> = withContext(Dispatchers.IO) {
         runCatching {
             val requestClient = client.newBuilder()
                 .readTimeout(readTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -85,15 +122,16 @@ class SyncApi {
             }
             requestClient.newCall(builder.build()).execute().use { response ->
                 val text = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    throw IllegalStateException(
-                        "HTTP ${response.code}: " + text.take(200)
-                    )
-                }
-                text
+                RawResponse(response.code, text)
             }
         }
     }
+
+    private fun bindErrorMessage(body: String, code: Int): String =
+        runCatching { json.decodeFromString(ErrorResponseDto.serializer(), body).error }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: "绑定被拒绝（HTTP $code）"
 
     private fun normalize(baseUrl: String): String = normalizeSyncUrl(baseUrl)
 

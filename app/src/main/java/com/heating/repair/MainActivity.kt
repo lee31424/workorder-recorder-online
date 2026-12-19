@@ -18,6 +18,8 @@ import androidx.compose.runtime.setValue
 import com.heating.repair.ui.nav.AppNavHost
 import com.heating.repair.ui.nav.shouldShowImport
 import com.heating.repair.ui.theme.HeatingRepairTheme
+import com.heating.repair.ui.update.UpdateDialog
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class MainActivity : ComponentActivity() {
 
@@ -37,11 +39,17 @@ class MainActivity : ComponentActivity() {
         val app = applicationContext as HeatingApp
         setContent {
             val themeMode by app.graph.theme.mode.collectAsState()
+            val updateState by app.graph.updateManager.state.collectAsStateWithLifecycle()
             HeatingRepairTheme(mode = themeMode) {
                 AppNavHost(
                     sharedText = sharedText,
                     clipboardText = clipboardText,
                     onClipboardConsumed = { clipboardText = null }
+                )
+                UpdateDialog(
+                    state = updateState,
+                    onDownload = { app.graph.updateManager.downloadAndInstall() },
+                    onDismiss = { app.graph.updateManager.dismissDialog() }
                 )
             }
         }

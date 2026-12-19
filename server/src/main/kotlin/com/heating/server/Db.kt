@@ -153,6 +153,22 @@ class Db(private val path: String) {
                         resolved_at INTEGER
                     )"""
                 )
+                // App 更新中心：发布的 APK 元数据（文件保存在 /data/apk，随数据卷持久化）
+                st.execute(
+                    """CREATE TABLE IF NOT EXISTS app_releases (
+                        version_code INTEGER PRIMARY KEY,
+                        version_name TEXT NOT NULL,
+                        notes TEXT NOT NULL DEFAULT '',
+                        file_name TEXT NOT NULL,
+                        sha256 TEXT NOT NULL,
+                        size INTEGER NOT NULL,
+                        mandatory INTEGER NOT NULL DEFAULT 0,
+                        status TEXT NOT NULL DEFAULT 'draft',
+                        uploaded_at INTEGER NOT NULL,
+                        published_at INTEGER,
+                        withdrawn_at INTEGER
+                    )"""
+                )
                 // 历史记录增加操作人列（老库自动补）
                 runCatching {
                     st.execute("ALTER TABLE ticket_history ADD COLUMN operator TEXT NOT NULL DEFAULT ''")
@@ -956,6 +972,149 @@ class Db(private val path: String) {
         }
         Unit
     }
+
+    // ---------------- App 更新中心 ----------------
+
+    /**
+     * 新增一个上传的 APK 记录（草稿）。version_code 已存在时返回 false，绝不覆盖已有包。
+     * fileName 是相对 /data/apk 的文件名。
+     */
+    fun insertAppRelease(
+        versionCode: Int,
+        versionName: String,
+        notes: String,
+        fileName: String,
+        sha256: String,
+        size: Long,
+        mandatory: Boolean,
+        now: Long
+    ): Boolean = synchronized(this) {
+        connect().use { c ->
+            c.prepareStatement(
+                """INSERT OR IGNORE INTO app_releases(version_code,version_name,notes,file_name,sha256,size,mandatory,status,uploaded_at)
+                   VALUES(?,?,?,?,?,?,?,'draft',?)"""
+            ).use { ps ->
+                ps.setInt(1, versionCode)
+                ps.setString(2, versionName)
+                ps.setString(3, notes)
+                ps.setString(4, fileName)
+                ps.setString(5, sha256)
+                ps.setLong(6, size)
+                ps.setInt(7, if (mandatory) 1 else 0)
+                ps.setLong(8, now)
+                ps.executeUpdate() > 0
+            }
+        }
+    }
+
+    fun appReleases(): List<AppReleaseRow> = synchronized(this) {
+        connect().use { c ->
+            c.createStatement().use { st ->
+                st.executeQuery(
+                    "SELECT version_code, version_name, notes, file_name, sha256, size, mandatory, status, uploaded_at, published_at, withdrawn_at FROM app_releases ORDER BY version_code DESC"
+                ).use { rs ->
+                    val list = mutableListOf<AppReleaseRow>()
+                    while (rs.next()) list += rs.toAppReleaseRow()
+                    list
+                }
+            }
+        }
+    }
+
+    fun appRelease(versionCode: Int): AppReleaseRow? = synchronized(this) {
+        connect().use { c ->
+            c.prepareStatement(
+                "SELECT version_code, version_name, notes, file_name, sha256, size, mandatory, status, uploaded_at, published_at, withdrawn_at FROM app_releases WHERE version_code=?"
+            ).use { ps ->
+                ps.setInt(1, versionCode)
+                ps.executeQuery().use { rs -> if (rs.next()) rs.toAppReleaseRow() else null }
+            }
+        }
+    }
+
+    /** 当前已发布的版本（同一时刻最多一个） */
+    fun publishedAppRelease(): AppReleaseRow? = synchronized(this) {
+        connect().use { c ->
+            c.createStatement().use { st ->
+                st.executeQuery(
+                    "SELECT version_code, version_name, notes, file_name, sha256, size, mandatory, status, uploaded_at, published_at, withdrawn_at FROM app_releases WHERE status='published' ORDER BY published_at DESC LIMIT 1"
+                ).use { rs -> if (rs.next()) rs.toAppReleaseRow() else null }
+            }
+        }
+    }
+
+    fun maxAppVersionCode(): Int = synchronized(this) {
+        connect().use { c ->
+            c.createStatement().use { st ->
+                st.executeQuery("SELECT COALESCE(MAX(version_code),0) FROM app_releases").use { rs ->
+                    if (rs.next()) rs.getInt(1) else 0
+                }
+            }
+        }
+    }
+
+    /** 发布：同一事务内把其它已发布版本撤回，再发布目标版本（仅 draft/withdrawn 可发布）。 */
+    fun publishAppRelease(versionCode: Int, now: Long): Boolean = synchronized(this) {
+        connect().use { c ->
+            c.autoCommit = false
+            try {
+                val targetStatus = c.prepareStatement("SELECT status FROM app_releases WHERE version_code=?").use { ps ->
+                    ps.setInt(1, versionCode)
+                    ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
+                }
+                if (targetStatus != "draft" && targetStatus != "withdrawn") {
+                    c.rollback()
+                    return@synchronized false
+                }
+                c.prepareStatement(
+                    "UPDATE app_releases SET status='withdrawn', withdrawn_at=? WHERE status='published' AND version_code<>?"
+                ).use { ps ->
+                    ps.setLong(1, now); ps.setInt(2, versionCode); ps.executeUpdate()
+                }
+                val updated = c.prepareStatement(
+                    "UPDATE app_releases SET status='published', published_at=?, withdrawn_at=NULL WHERE version_code=? AND status IN ('draft','withdrawn')"
+                ).use { ps ->
+                    ps.setLong(1, now); ps.setInt(2, versionCode); ps.executeUpdate()
+                }
+                if (updated != 1) {
+                    c.rollback()
+                    return@synchronized false
+                }
+                c.commit()
+                true
+            } catch (e: Exception) {
+                runCatching { c.rollback() }
+                throw e
+            } finally {
+                runCatching { c.autoCommit = true }
+            }
+        }
+    }
+
+    fun withdrawAppRelease(versionCode: Int, now: Long): Boolean = synchronized(this) {
+        connect().use { c ->
+            c.prepareStatement(
+                "UPDATE app_releases SET status='withdrawn', withdrawn_at=? WHERE version_code=? AND status='published'"
+            ).use { ps ->
+                ps.setLong(1, now); ps.setInt(2, versionCode)
+                ps.executeUpdate() == 1
+            }
+        }
+    }
+
+    private fun java.sql.ResultSet.toAppReleaseRow(): AppReleaseRow = AppReleaseRow(
+        versionCode = getInt(1),
+        versionName = getString(2),
+        notes = getString(3),
+        fileName = getString(4),
+        sha256 = getString(5),
+        size = getLong(6),
+        mandatory = getInt(7) != 0,
+        status = getString(8),
+        uploadedAt = getLong(9),
+        publishedAt = getLong(10).takeIf { !wasNull() },
+        withdrawnAt = getLong(11).takeIf { !wasNull() }
+    )
 
     // ---------------- 管理密码（可在后台自行修改） ----------------
 

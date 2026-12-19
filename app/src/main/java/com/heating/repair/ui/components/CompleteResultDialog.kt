@@ -6,7 +6,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.AlertDialog
@@ -53,7 +56,11 @@ fun CompleteResultDialog(
         onDismissRequest = onDismiss,
         title = { Text("处理结果") },
         text = {
-            Column(Modifier.selectableGroup()) {
+            Column(
+                Modifier
+                    .verticalScroll(rememberScrollState())
+                    .selectableGroup()
+            ) {
                 Text(
                     text = ticketTitle.ifBlank { "该工单" },
                     style = MaterialTheme.typography.bodySmall,
@@ -89,7 +96,7 @@ fun CompleteResultDialog(
                         onValueChange = { customText = it },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(96.dp),
+                            .heightIn(min = 72.dp, max = 140.dp),
                         placeholder = { Text("填写处理情况，如：已更换滤网并冲洗管道") },
                         label = { Text("自定义结果") }
                     )

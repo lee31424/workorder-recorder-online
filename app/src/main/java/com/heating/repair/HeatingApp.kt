@@ -12,6 +12,8 @@ import com.heating.repair.data.settings.ThemeController
 import com.heating.repair.data.sync.SyncApi
 import com.heating.repair.data.sync.SyncEngine
 import com.heating.repair.data.sync.SyncPrefs
+import com.heating.repair.data.update.UpdateApi
+import com.heating.repair.data.update.UpdateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,6 +49,12 @@ class AppGraph(context: Context) {
         deviceName = android.os.Build.MODEL ?: "Android",
         scope = applicationScope
     )
+    val updateManager: UpdateManager = UpdateManager(
+        context = context.applicationContext,
+        prefs = syncPrefs,
+        api = UpdateApi(),
+        scope = applicationScope
+    )
 
     init {
         // 本地一改就立刻推一次，其他设备通过长轮询马上看到
@@ -70,6 +78,10 @@ class AppGraph(context: Context) {
                     syncEngine.syncNow()
                 }
             }
+        }
+        // 启动时自动检查 App 更新（最多 6 小时一次，失败不影响使用）
+        applicationScope.launch {
+            runCatching { updateManager.autoCheck() }
         }
     }
 

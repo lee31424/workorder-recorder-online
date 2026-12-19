@@ -174,6 +174,36 @@ data class PendingBindRow(
     val createdAt: Long
 )
 
+// ---------------- App 更新中心 ----------------
+
+/** 后台/数据库里的一个发布记录 */
+data class AppReleaseRow(
+    val versionCode: Int,
+    val versionName: String,
+    val notes: String,
+    val fileName: String,
+    val sha256: String,
+    val size: Long,
+    val mandatory: Boolean,
+    val status: String,          // draft / published / withdrawn
+    val uploadedAt: Long,
+    val publishedAt: Long?,
+    val withdrawnAt: Long?
+)
+
+/** 公开的「最新已发布版本」信息（不含文件路径） */
+@Serializable
+data class AppLatestResponse(
+    val versionCode: Int,
+    val versionName: String,
+    val notes: String,
+    val mandatory: Boolean,
+    val size: Long,
+    val sha256: String,
+    val publishedAt: Long,
+    val downloadPath: String
+)
+
 /** /v1/bind 的内部结果（不直接序列化） */
 sealed interface BindOutcome {
     data class Approved(val response: BindResponse) : BindOutcome

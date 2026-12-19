@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 仅暴露 App 私有目录下的 updates/（已下载并校验过的更新包） -->
+    <files-path name="updates" path="updates/" />
+</paths>

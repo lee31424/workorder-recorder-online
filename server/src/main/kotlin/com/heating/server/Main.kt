@@ -14,7 +14,11 @@ import io.ktor.server.plugins.origin
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveParameters
+import io.ktor.server.request.receiveMultipart
+import io.ktor.http.content.PartData
+import io.ktor.utils.io.jvm.javaio.toInputStream
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondRedirect
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
@@ -30,6 +34,9 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
 
 private val log = LoggerFactory.getLogger("server")
 
@@ -42,6 +49,10 @@ private var bootstrapAdminToken: String = ""
 private var bindApprovalEnabled: Boolean = true
 /** 后台 Cookie 是否加 Secure；正式 NAS 部署显式设 ADMIN_COOKIE_SECURE=true */
 private var adminCookieSecure: Boolean = false
+/** APK 存放目录（随 /data 数据卷持久化） */
+private lateinit var apkDir: File
+/** 单个 APK 上限 150MB */
+private const val MAX_APK_BYTES = 150L * 1024 * 1024
 
 private val SECURITY_HEADERS = listOf(
     "Content-Security-Policy" to
@@ -55,6 +66,8 @@ private val SECURITY_HEADERS = listOf(
 fun main() {
     val port = System.getenv("PORT")?.toIntOrNull() ?: 8080
     val dbPath = System.getenv("DB_PATH") ?: "./data/sync.db"
+    val dataDir = dbPath.substringBeforeLast('/', "./data").ifBlank { "." }
+    apkDir = File(System.getenv("APK_DIR") ?: "$dataDir/apk").apply { mkdirs() }
     bootstrapAdminToken = System.getenv("ADMIN_TOKEN")?.takeIf { it.isNotBlank() }
         ?: UUID.randomUUID().toString().take(12)
     bindApprovalEnabled = !System.getenv("BIND_APPROVAL").orEmpty().trim().equals("false", ignoreCase = true)
@@ -70,6 +83,7 @@ fun main() {
     log.info("serverId: {}", db.serverId())
     log.info("设备绑定审批: {}", if (bindApprovalEnabled) "开启" else "关闭（旧流程）")
     log.info("后台 Cookie Secure: {}", adminCookieSecure)
+    log.info("更新包目录: {}", apkDir.absolutePath)
     log.info("管理页: /admin （凭口令登录）")
     log.info("========================================")
 
@@ -115,7 +129,63 @@ fun Application.module() {
 
         // ---------------- 健康检查 ----------------
         get("/v1/health") {
-            call.respond(HealthResponse(serverId = db.serverId(), version = "1.5.1", seq = db.currentSeq()))
+            call.respond(HealthResponse(serverId = db.serverId(), version = "1.6.0", seq = db.currentSeq()))
+        }
+
+        // ---------------- App 更新中心（公开读取 / 仅管理员可写） ----------------
+        get("/v1/app/latest") {
+            call.noStore()
+            val rel = db.publishedAppRelease()
+                ?: return@get call.respond(HttpStatusCode.NotFound, ErrorResponse("暂无已发布版本"))
+            call.respond(
+                AppLatestResponse(
+                    versionCode = rel.versionCode,
+                    versionName = rel.versionName,
+                    notes = rel.notes,
+                    mandatory = rel.mandatory,
+                    size = rel.size,
+                    sha256 = rel.sha256,
+                    publishedAt = rel.publishedAt ?: rel.uploadedAt,
+                    downloadPath = "/v1/app/download/${rel.versionCode}"
+                )
+            )
+        }
+
+        get("/v1/app/download/{code}") {
+            call.noStore()
+            val code = call.parameters["code"]?.toIntOrNull()
+                ?: return@get call.respond(HttpStatusCode.NotFound, ErrorResponse("版本不存在"))
+            val rel = db.appRelease(code)
+            if (rel == null || rel.status != "published") {
+                return@get call.respond(HttpStatusCode.NotFound, ErrorResponse("版本不存在或已撤回"))
+            }
+            val file = File(apkDir, File(rel.fileName).name)
+            if (!file.isFile) return@get call.respond(HttpStatusCode.NotFound, ErrorResponse("安装包不存在"))
+            val total = file.length()
+            val rangeHeader = call.request.headers["Range"]
+            call.response.headers.append("Accept-Ranges", "bytes")
+            call.response.headers.append("Content-Disposition", "attachment; filename=\"heating-repair-${code}.apk\"")
+            val contentType = ContentType("application", "vnd.android.package-archive")
+            if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+                val spec = rangeHeader.removePrefix("bytes=").trim()
+                val from = spec.substringBefore('-').toLongOrNull()
+                val to = spec.substringAfter('-', "").toLongOrNull()
+                if (from == null || from < 0 || from >= total || (to != null && to < from)) {
+                    call.response.headers.append("Content-Range", "bytes */$total")
+                    return@get call.respond(HttpStatusCode.RequestedRangeNotSatisfiable, ErrorResponse("Range 不合法"))
+                }
+                val end = (to ?: (total - 1)).coerceAtMost(total - 1)
+                val length = (end - from + 1).toInt()
+                val bytes = ByteArray(length)
+                java.io.RandomAccessFile(file, "r").use { raf ->
+                    raf.seek(from)
+                    raf.readFully(bytes)
+                }
+                call.response.headers.append("Content-Range", "bytes $from-$end/$total")
+                call.respondBytes(bytes, contentType, HttpStatusCode.PartialContent)
+            } else {
+                call.respondBytes(file.readBytes(), contentType, HttpStatusCode.OK)
+            }
         }
 
         // ---------------- 绑定操作人（审批模式 / 旧流程兼容） ----------------
@@ -318,6 +388,132 @@ fun Application.module() {
             val ok = deviceId.isNotBlank() && db.rejectBind(deviceId)
             call.respondRedirect("/admin?msg=" + if (ok) "rejected" else "bind_gone")
         }
+
+        // ---------------- 后台：App 更新管理（均需 Cookie 会话 + CSRF） ----------------
+        post("/admin/app/upload") {
+            val session = currentSession(call) ?: return@post call.respondRedirect("/admin")
+            val fields = mutableMapOf<String, String>()
+            var tempFile: File? = null
+            var sha = ""
+            var size = 0L
+            var uploadError: String? = null
+            try {
+                val multipartData = call.receiveMultipart()
+                while (true) {
+                    val part = multipartData.readPart() ?: break
+                    try {
+                        when (part) {
+                            is PartData.FormItem -> fields[part.name ?: ""] = part.value
+                            is PartData.FileItem -> {
+                                if (part.name == "apk" && tempFile == null && uploadError == null) {
+                                    val tmp = File(apkDir, ".upload-${UUID.randomUUID()}.tmp")
+                                    val digest = MessageDigest.getInstance("SHA-256")
+                                    var tooBig = false
+                                    FileOutputStream(tmp).use { out ->
+                                        part.provider().toInputStream().use { input ->
+                                            val buf = ByteArray(64 * 1024)
+                                            while (true) {
+                                                val n = input.read(buf)
+                                                if (n < 0) break
+                                                size += n
+                                                if (size > MAX_APK_BYTES) { tooBig = true; break }
+                                                digest.update(buf, 0, n)
+                                                out.write(buf, 0, n)
+                                            }
+                                        }
+                                    }
+                                    when {
+                                        tooBig -> { tmp.delete(); uploadError = "APK 超过 150MB 上限" }
+                                        size == 0L -> { tmp.delete(); uploadError = "APK 文件为空" }
+                                        else -> {
+                                            tempFile = tmp
+                                            sha = digest.digest().joinToString("") { "%02x".format(it) }
+                                        }
+                                    }
+                                }
+                            }
+                            else -> {}
+                        }
+                    } finally {
+                        part.dispose()
+                    }
+                }
+            } catch (e: Exception) {
+                tempFile?.delete()
+                log.warn("APK 上传读取失败: {}", e.javaClass.simpleName)
+                return@post call.respondHtml(errorPage("上传失败：文件读取错误"), HttpStatusCode.BadRequest)
+            }
+            if (!csrfMatches(session, fields["csrf"])) {
+                tempFile?.delete()
+                return@post call.respondHtml(forbiddenPage(), HttpStatusCode.Forbidden)
+            }
+            val file = tempFile
+            if (uploadError != null || file == null) {
+                file?.delete()
+                return@post call.respondHtml(errorPage(uploadError ?: "没有收到 APK 文件"), HttpStatusCode.BadRequest)
+            }
+            val versionCode = fields["versionCode"]?.trim()?.toIntOrNull()
+            val versionName = fields["versionName"]?.trim().orEmpty()
+            val notes = fields["notes"].orEmpty().trim()
+            val mandatory = fields["mandatory"] == "1" || fields["mandatory"] == "true"
+            val maxCode = db.maxAppVersionCode()
+            val problem = when {
+                versionCode == null || versionCode <= 0 -> "versionCode 不合法"
+                versionCode <= maxCode -> "versionCode 必须大于已上传/已发布的最大版本（$maxCode），不能覆盖已有包"
+                versionName.isEmpty() || versionName.length > 40 -> "版本名称不能为空且不超过 40 字"
+                notes.length > 4000 -> "更新说明过长（最多 4000 字）"
+                else -> null
+            }
+            if (problem != null) {
+                file.delete()
+                return@post call.respondHtml(errorPage(problem), HttpStatusCode.BadRequest)
+            }
+            val code = versionCode!!
+            val fileName = "app-$code-${sha.take(12)}.apk"
+            val target = File(apkDir, fileName)
+            if (target.exists() || db.appRelease(code) != null) {
+                file.delete()
+                return@post call.respondHtml(errorPage("该版本已存在，不能覆盖"), HttpStatusCode.Conflict)
+            }
+            if (!file.renameTo(target)) {
+                file.delete()
+                return@post call.respondHtml(errorPage("保存 APK 失败"), HttpStatusCode.InternalServerError)
+            }
+            val inserted = runCatching {
+                db.insertAppRelease(code, versionName, notes, fileName, sha, size, mandatory, System.currentTimeMillis())
+            }.getOrElse {
+                target.delete()
+                log.warn("保存版本信息失败: {}", it.javaClass.simpleName)
+                false
+            }
+            if (!inserted) {
+                return@post call.respondHtml(errorPage("该版本已存在，不能覆盖"), HttpStatusCode.Conflict)
+            }
+            log.info("APK 上传：versionCode={} size={}", code, size)
+            call.respondRedirect("/admin?msg=uploaded")
+        }
+
+        post("/admin/app/publish") {
+            val session = currentSession(call) ?: return@post call.respondRedirect("/admin")
+            val params = call.receiveParameters()
+            if (!csrfMatches(session, params["csrf"])) {
+                return@post call.respondHtml(forbiddenPage(), HttpStatusCode.Forbidden)
+            }
+            val code = params["versionCode"]?.toIntOrNull()
+            val ok = code != null && db.publishAppRelease(code, System.currentTimeMillis())
+            call.respondRedirect("/admin?msg=" + if (ok) "published" else "app_gone")
+        }
+
+        post("/admin/app/withdraw") {
+            val session = currentSession(call) ?: return@post call.respondRedirect("/admin")
+            val params = call.receiveParameters()
+            if (!csrfMatches(session, params["csrf"])) {
+                return@post call.respondHtml(forbiddenPage(), HttpStatusCode.Forbidden)
+            }
+            val code = params["versionCode"]?.toIntOrNull()
+            val ok = code != null && db.withdrawAppRelease(code, System.currentTimeMillis())
+            call.respondRedirect("/admin?msg=" + if (ok) "withdrawn" else "app_gone")
+        }
     }
 }
 
@@ -338,6 +534,7 @@ private suspend fun ApplicationCall.respondAdmin(session: AdminAuth.Session, msg
             tickets = db.adminTickets(status, keyword, includeDeleted),
             counts = db.ticketCounts(),
             pending = db.pendingBinds(),
+            releases = db.appReleases(),
             csrf = session.csrf,
             notice = noticeText(msg),
             statusFilter = status,
@@ -345,6 +542,10 @@ private suspend fun ApplicationCall.respondAdmin(session: AdminAuth.Session, msg
             includeDeleted = includeDeleted
         )
     )
+}
+
+private fun ApplicationCall.noStore() {
+    response.headers.append("Cache-Control", "no-store")
 }
 
 private fun sessionId(call: ApplicationCall): String? {
@@ -397,6 +598,10 @@ private fun noticeText(code: String?): String? = when (code) {
     "rejected" -> "已拒绝该绑定申请"
     "short" -> "新口令至少 8 位"
     "bind_gone" -> "该申请已处理或不存在"
+    "uploaded" -> "APK 已上传为草稿，确认无误后点「发布」"
+    "published" -> "已发布新版本（之前的已发布版本已自动撤回）"
+    "withdrawn" -> "已撤回该版本，客户端将不再收到更新提示"
+    "app_gone" -> "该版本状态已变化，请刷新后台"
     "logout" -> "已退出登录"
     else -> null
 }
@@ -451,6 +656,14 @@ private fun forbiddenPage(): String = """
     </body></html>
 """.trimIndent()
 
+private fun errorPage(message: String): String = """
+    <html><head><meta charset="utf-8"><title>操作失败</title></head><body>
+    <h2>操作失败</h2>
+    <p>${Html.esc(message)}</p>
+    <p><a href="/admin">返回管理后台</a></p>
+    </body></html>
+""".trimIndent()
+
 private fun formatTime(ts: Long): String =
     if (ts <= 0) "—" else SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(ts))
 
@@ -459,6 +672,7 @@ private fun adminPage(
     tickets: List<Db.AdminTicketRow>,
     counts: Map<String, Int>,
     pending: List<PendingBindRow>,
+    releases: List<AppReleaseRow>,
     csrf: String,
     notice: String?,
     statusFilter: String?,
@@ -466,6 +680,48 @@ private fun adminPage(
     includeDeleted: Boolean
 ): String {
     val csrfField = """<input type="hidden" name="csrf" value="${Html.esc(csrf)}">"""
+
+    val published = releases.firstOrNull { it.status == "published" }
+    val publishedText = if (published == null) "暂无已发布版本"
+        else "${Html.esc(published.versionName)} (versionCode ${published.versionCode})" +
+            (if (published.mandatory) " · 强制更新" else " · 普通更新") +
+            " · ${formatTime(published.publishedAt ?: 0)} 发布"
+    val releaseRows = if (releases.isEmpty()) {
+        "<tr><td colspan=7>还没有上传过 APK</td></tr>"
+    } else {
+        releases.joinToString("") { r ->
+            val statusLabel = when (r.status) {
+                "published" -> "已发布"
+                "withdrawn" -> "已撤回"
+                else -> "草稿（未发布）"
+            }
+            val action = when (r.status) {
+                "published" -> """
+                    <form method="post" action="/admin/app/withdraw" style="display:inline">
+                      $csrfField<input type="hidden" name="versionCode" value="${r.versionCode}">
+                      <button type="submit">撤回</button>
+                    </form>
+                    """.trimIndent()
+                else -> """
+                    <form method="post" action="/admin/app/publish" style="display:inline">
+                      $csrfField<input type="hidden" name="versionCode" value="${r.versionCode}">
+                      <button type="submit">发布</button>
+                    </form>
+                    """.trimIndent()
+            }
+            """
+            <tr>
+              <td><b>${Html.esc(r.versionName)}</b><br><small>code ${r.versionCode}</small></td>
+              <td>${statusLabel}<br>${if (r.mandatory) "强制更新" else "普通更新"}</td>
+              <td>${"%.2f".format(java.util.Locale.ROOT, r.size / 1048576.0)} MB<br><small>${r.size} 字节</small></td>
+              <td style="word-break:break-all;font-size:11px"><code>${Html.esc(r.sha256)}</code></td>
+              <td><small>上传 ${formatTime(r.uploadedAt)}<br>发布 ${if (r.publishedAt != null) formatTime(r.publishedAt) else "—"}<br>撤回 ${if (r.withdrawnAt != null) formatTime(r.withdrawnAt) else "—"}</small></td>
+              <td>${Html.esc(r.notes).replace("\n", "<br>")}</td>
+              <td>$action</td>
+            </tr>
+            """.trimIndent()
+        }
+    }
 
     val pendingRows = if (pending.isEmpty()) {
         "<tr><td colspan=5>暂无待审批申请</td></tr>"
@@ -629,6 +885,23 @@ private fun adminPage(
           <button type="submit">修改</button>
         </form>
         <p style="color:#888;font-size:13px">改完后旧口令立即失效，所有登录会话需重新登录。</p>
+
+        <h3>App 更新中心</h3>
+        <p>当前已发布：${publishedText}</p>
+        <p style="color:#888;font-size:13px">手机端「设置 → 检查更新」会自动发现已发布版本；APK 下载公开只读，上传/发布/撤回仅登录管理员可操作。</p>
+        <form method="post" action="/admin/app/upload" enctype="multipart/form-data" style="margin-bottom:12px">
+          $csrfField
+          <input type="text" name="versionName" placeholder="版本名称，如 2.0.0" maxlength="40" required>
+          <input type="number" name="versionCode" placeholder="versionCode，如 22" min="1" required>
+          <label><input type="checkbox" name="mandatory" value="1"> 强制更新</label>
+          <div style="margin:6px 0"><textarea name="notes" rows="2" cols="80" maxlength="4000" placeholder="更新说明（会显示在手机上）"></textarea></div>
+          <input type="file" name="apk" accept=".apk,application/vnd.android.package-archive" required>
+          <button type="submit">上传 APK（先存为草稿）</button>
+        </form>
+        <table>
+          <tr><th>版本</th><th>类型/状态</th><th>大小</th><th>SHA-256</th><th>时间</th><th>更新说明</th><th>操作</th></tr>
+          $releaseRows
+        </table>
         </body></html>
     """.trimIndent()
 }

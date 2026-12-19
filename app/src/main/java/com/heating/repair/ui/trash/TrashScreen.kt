@@ -170,7 +170,7 @@ fun TrashScreen(onBack: () -> Unit) {
                                         selectedIds = selectedIds + ticket.id
                                     }
                                 ),
-                            shape = RoundedCornerShape(14.dp)
+                            shape = MaterialTheme.shapes.medium
                         ) {
                             Column(Modifier.padding(14.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {

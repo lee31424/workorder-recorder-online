@@ -20,12 +20,12 @@ import com.heating.repair.parse.Confidence
 @Composable
 fun StatusBadge(status: TicketStatus, modifier: Modifier = Modifier) {
     val container = if (status.isDone) {
-        MaterialTheme.colorScheme.secondaryContainer
+        MaterialTheme.colorScheme.tertiaryContainer
     } else {
         MaterialTheme.colorScheme.primaryContainer
     }
     val content = if (status.isDone) {
-        MaterialTheme.colorScheme.onSecondaryContainer
+        MaterialTheme.colorScheme.onTertiaryContainer
     } else {
         MaterialTheme.colorScheme.onPrimaryContainer
     }

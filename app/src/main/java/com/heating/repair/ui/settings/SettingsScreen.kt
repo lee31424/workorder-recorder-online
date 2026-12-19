@@ -14,8 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -29,7 +29,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -43,6 +42,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.heating.repair.BuildConfig
 import com.heating.repair.HeatingApp
+import com.heating.repair.data.db.AppDatabase
 import com.heating.repair.model.ThemeMode
 import com.heating.repair.model.TicketStatus
 import com.heating.repair.ui.components.SectionLabel
@@ -67,7 +67,9 @@ fun SettingsScreen(
     )
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val activeCount by viewModel.activeCount.collectAsStateWithLifecycle()
-    val themeMode by app.graph.theme.mode.collectAsState()
+    val themeMode by app.graph.theme.mode.collectAsStateWithLifecycle()
+    val syncState by app.graph.syncPrefs.state.collectAsStateWithLifecycle()
+    val updateState by app.graph.updateManager.state.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -90,7 +92,7 @@ fun SettingsScreen(
                 title = { Text("设置") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
                 }
             )
@@ -119,14 +121,12 @@ fun SettingsScreen(
                     Column(Modifier.weight(1f)) {
                         Text("同步设置", style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            text = if (app.graph.syncPrefs.state.value.paired)
-                                "操作人：${app.graph.syncPrefs.state.value.operatorName}"
-                            else "未绑定（当前为纯离线）",
+                            text = if (syncState.paired) "操作人：${syncState.operatorName}" else "未绑定（当前为纯离线）",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Icon(Icons.Default.ArrowForward, contentDescription = null)
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
                 }
             }
 
@@ -150,7 +150,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Icon(Icons.Default.ArrowForward, contentDescription = null)
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
                 }
             }
 
@@ -184,13 +184,60 @@ fun SettingsScreen(
                 Text("导出 CSV")
             }
 
+            SectionLabel("应用更新")
+            Text(
+                text = "当前版本 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            val updateStatus = when (updateState.phase) {
+                com.heating.repair.data.update.UpdatePhase.CHECKING -> "正在检查更新…"
+                com.heating.repair.data.update.UpdatePhase.UPTODATE -> updateState.message.ifBlank { "当前已是最新版本" }
+                com.heating.repair.data.update.UpdatePhase.AVAILABLE ->
+                    "发现新版本 v${updateState.update?.versionName.orEmpty()}" +
+                        if (updateState.update?.mandatory == true) "（强制更新）" else ""
+                com.heating.repair.data.update.UpdatePhase.DOWNLOADING -> "正在下载 ${updateState.progress}%"
+                com.heating.repair.data.update.UpdatePhase.VERIFYING -> "正在校验安装包…"
+                com.heating.repair.data.update.UpdatePhase.READY -> "安装包已校验，等待系统安装"
+                com.heating.repair.data.update.UpdatePhase.FAILED,
+                com.heating.repair.data.update.UpdatePhase.NOT_CONFIGURED -> updateState.message
+                else -> "尚未检查"
+            }
+            if (updateState.phase != com.heating.repair.data.update.UpdatePhase.IDLE) {
+                Text(
+                    text = updateStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (updateState.phase == com.heating.repair.data.update.UpdatePhase.FAILED) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { app.graph.updateManager.checkForUpdate(manual = true) },
+                    enabled = updateState.phase != com.heating.repair.data.update.UpdatePhase.CHECKING &&
+                        updateState.phase != com.heating.repair.data.update.UpdatePhase.DOWNLOADING &&
+                        updateState.phase != com.heating.repair.data.update.UpdatePhase.VERIFYING
+                ) { Text("检查更新") }
+                if (updateState.update != null) {
+                    OutlinedButton(onClick = { app.graph.updateManager.showDialog() }) { Text("查看新版本") }
+                }
+            }
+            Text(
+                text = "更新会从当前同步地址的服务器下载并校验（SHA-256 与签名证书）；升级不会清除工单、历史或绑定。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
             SectionLabel("关于")
             Text(
                 text = "工单助手 ${BuildConfig.VERSION_NAME}",
                 style = MaterialTheme.typography.bodyMedium
             )
             Text(
-                text = "当前工单 $activeCount 条 · 数据库 v2 · 设备 ${app.graph.deviceId.take(8)}",
+                text = "当前工单 $activeCount 条 · 数据库 v${AppDatabase.DB_VERSION} · 设备 ${app.graph.deviceId.take(8)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

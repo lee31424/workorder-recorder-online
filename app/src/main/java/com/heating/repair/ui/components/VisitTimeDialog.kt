@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -29,6 +30,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.heating.repair.util.VisitTime
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * 上门时间选择器：先选「今天/明天/后天」，再选时分。
@@ -40,21 +44,24 @@ fun VisitTimeDialog(
     onDismiss: () -> Unit,
     onConfirm: (Long?) -> Unit
 ) {
-    // 初始值：已有时间则沿用其 day/hour/minute（超出后天的按今天算）
-    val initOffset = remember {
-        if (initial == null) 0 else VisitTime.dayOffset(initial).coerceIn(0, 2)
+    val initOffset = remember(initial) {
+        if (initial == null) 0 else VisitTime.dayOffset(initial)
     }
     var dayOffset by remember { mutableIntStateOf(initOffset) }
     var hour by remember { mutableIntStateOf(if (initial == null) 9 else VisitTime.hourOf(initial)) }
-    var minute by remember {
-        mutableIntStateOf(if (initial == null) 0 else (VisitTime.minuteOf(initial) / 5) * 5)
-    }
+    var minute by remember { mutableIntStateOf(if (initial == null) 0 else VisitTime.minuteOf(initial)) }
 
-    val options = listOf(
+    // 已有时间落在「今天..后天」之外时，保留一个原日期选项，打开后不改也会保持原值
+    val options = buildList {
+        if (initial != null && initOffset !in 0..2) {
+            add(initOffset to "${SimpleDateFormat("MM-dd", Locale.CHINA).format(Date(initial))}（原）")
+        }
+        addAll(listOf(
         0 to "今天",
         1 to "明天",
         2 to "后天"
-    )
+        ))
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -68,7 +75,10 @@ fun VisitTimeDialog(
                 )
                 Spacer(Modifier.height(8.dp))
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     options.forEach { (offset, label) ->
                         FilterChip(
                             selected = dayOffset == offset,
@@ -85,7 +95,12 @@ fun VisitTimeDialog(
                     Spacer(Modifier.width(8.dp))
                     Text("时", style = MaterialTheme.typography.bodyLarge)
                     Spacer(Modifier.width(16.dp))
-                    MinuteMenu(minute = minute, onSelect = { minute = it })
+                    MinuteMenu(
+                        minute = minute,
+                        onSelect = {
+                            minute = it
+                        }
+                    )
                     Spacer(Modifier.width(8.dp))
                     Text("分", style = MaterialTheme.typography.bodyLarge)
                 }
@@ -141,12 +156,17 @@ private fun HourMenu(hour: Int, onSelect: (Int) -> Unit) {
 @Composable
 private fun MinuteMenu(minute: Int, onSelect: (Int) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
+    // 已有分钟不是 5 的倍数时也保留它，避免打开弹窗直接点确定就改了时间
+    val options = buildList {
+        addAll((0..55 step 5).toList())
+        if (minute !in this) add(minute)
+    }.sorted()
     Box {
         OutlinedButton(onClick = { expanded = true }) {
             Text(String.format("%02d", minute))
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            (0..55 step 5).forEach { value ->
+            options.forEach { value ->
                 DropdownMenuItem(
                     text = { Text(String.format("%02d", value)) },
                     onClick = {

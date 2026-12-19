@@ -2,6 +2,7 @@ package com.heating.repair.ui.detail
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -39,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,7 +84,12 @@ fun TicketDetailScreen(
     val ticket by viewModel.ticket.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
 
-    var edited by remember { mutableStateOf<TicketEntity?>(null) }
+    // 旋转屏幕/进程重建后恢复编辑草稿（自定义 Saver，只用 Bundle 保存）
+    var edited by rememberSaveable(stateSaver = TicketEditSaver) {
+        mutableStateOf<TicketEntity?>(ticket)
+    }
+    var baseRev by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showResultDialog by remember { mutableStateOf(false) }
     var showVisitDialog by remember { mutableStateOf(false) }
@@ -90,14 +98,25 @@ fun TicketDetailScreen(
 
     LaunchedEffect(ticket?.id) {
         val current = ticket
-        if (current != null && edited == null) edited = current
+        if (current != null && edited == null) {
+            edited = current
+            baseRev = current.rev
+        }
     }
+
+    val dirty = edited != null && ticket != null && edited!!.editableChanged(ticket!!)
+    val remoteChanged = ticket != null && edited != null && ticket!!.rev != baseRev && dirty
+
+    fun requestBack() {
+        if (dirty) showDiscardDialog = true else onBack()
+    }
+    BackHandler(enabled = dirty) { showDiscardDialog = true }
 
     // 打开详情先向服务端确认；停留在详情页期间也定期复核
     LaunchedEffect(ticketId) {
         while (true) {
             viewModel.verifyOnServer()
-            kotlinx.coroutines.delay(3000)
+            kotlinx.coroutines.delay(15_000)
         }
     }
 
@@ -135,7 +154,7 @@ fun TicketDetailScreen(
             TopAppBar(
                 title = { Text("工单详情") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { requestBack() }) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "返回")
                     }
                 },
@@ -165,8 +184,23 @@ fun TicketDetailScreen(
                 .padding(padding)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                .imePadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
+            if (remoteChanged) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                ) {
+                    Text(
+                        text = "这条工单已被其他设备更新。保存时只提交你改过的字段，其余字段保留最新值。",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = current.addressText.ifBlank { "（未填地址）" },
@@ -187,11 +221,11 @@ fun TicketDetailScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TicketStatus.entries.forEach { status ->
                     if (status == liveStatus) {
-                        Button(onClick = {
+                        Button(modifier = Modifier.weight(1f), onClick = {
                             if (status == TicketStatus.DONE) showResultDialog = true
                         }) { Text(status.label) }
                     } else {
-                        OutlinedButton(onClick = {
+                        OutlinedButton(modifier = Modifier.weight(1f), onClick = {
                             if (status == TicketStatus.DONE) {
                                 showResultDialog = true
                             } else {
@@ -398,6 +432,22 @@ fun TicketDetailScreen(
             }
         )
     }
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text("放弃未保存的修改？") },
+            text = { Text("你修改的内容还没有保存，返回后这些修改会丢失。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDiscardDialog = false
+                    onBack()
+                }) { Text("放弃") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) { Text("继续编辑") }
+            }
+        )
+    }
     if (showResultDialog) {
         val target = ticket ?: current
         if (target != null) {
@@ -464,3 +514,10 @@ private fun HistoryRow(item: HistoryEntity) {
         HorizontalDivider(Modifier.padding(top = 6.dp))
     }
 }
+
+/** 详情页「可编辑字段」是否有改动（状态/上门时间/处理结果等是即时生效的，不算草稿） */
+private fun TicketEntity.editableChanged(other: TicketEntity): Boolean =
+    community != other.community || building != other.building || unit != other.unit ||
+        room != other.room || owner != other.owner || phone != other.phone ||
+        phone2 != other.phone2 || content != other.content ||
+        contactNote != other.contactNote || assignee != other.assignee

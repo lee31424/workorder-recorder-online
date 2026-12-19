@@ -13,7 +13,7 @@ import java.util.UUID
 data class HistoryEntity(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),
     val ticketId: String,
-    val operator: String = ",",
+    val operator: String = "",
     val synced: Boolean = false,
     val action: String = "EDIT",
     val detail: String = "",

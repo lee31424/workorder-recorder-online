@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -49,7 +50,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -146,7 +147,7 @@ fun TicketListScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            CenterAlignedTopAppBar(
                 title = {
                     if (selectionMode) {
                         Text("已选 ${selectedIds.size} 项")
@@ -221,6 +222,7 @@ fun TicketListScreen(
                     textAlign = TextAlign.End,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
                         .padding(end = 14.dp, bottom = 4.dp, top = 2.dp)
                 )
             }
@@ -285,8 +287,12 @@ fun TicketListScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TicketFilter.ordered.forEach { filter ->
                     FilterChip(
-                        selected = state.filter == filter,
-                        onClick = { viewModel.setFilter(filter) },
+                        // 搜索时跨全部工单，页签不再表示范围；点页签会退出搜索并按该页签过滤
+                        selected = state.query.isBlank() && state.filter == filter,
+                        onClick = {
+                            if (state.query.isNotBlank()) viewModel.setQuery("")
+                            viewModel.setFilter(filter)
+                        },
                         label = { Text(filter.label) }
                     )
                 }
@@ -620,7 +626,7 @@ private fun TicketCard(
                     )
                 }
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick),
-            shape = RoundedCornerShape(14.dp)
+            shape = MaterialTheme.shapes.medium
         ) {
             Column(Modifier.padding(14.dp)) {
                 Row(

@@ -74,6 +74,10 @@ class StatsViewModel(private val repository: TicketRepository) : ViewModel() {
     private val dateFrom = MutableStateFlow<Long?>(null)
     private val dateTo = MutableStateFlow<Long?>(null)
 
+    /** 最新一次数据里的「小区 → 楼栋」对应关系，供 toggleCommunity 实时计算可选楼栋（不读旧 uiState） */
+    @Volatile
+    private var communityBuildings: List<Pair<String, String>> = emptyList()
+
     val uiState: StateFlow<StatsUiState> = combine(
         repository.observeActive(),
         dimension,
@@ -99,6 +103,10 @@ class StatsViewModel(private val repository: TicketRepository) : ViewModel() {
             .distinct().sorted()
 
         // 楼栋选项：受已选小区限制
+        communityBuildings = all.mapNotNull { t ->
+            val b = t.building.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            t.community to b
+        }
         val buildingOptions = all
             .filter { communities.isEmpty() || it.community in communities }
             .mapNotNull { it.building.takeIf(String::isNotBlank) }
@@ -156,9 +164,13 @@ class StatsViewModel(private val repository: TicketRepository) : ViewModel() {
     fun setStatusFilter(value: StatusFilter) = run { statusFilter.value = value }
 
     fun toggleCommunity(name: String) {
-        selectedCommunities.value = selectedCommunities.value.toggle(name)
-        // 小区变化后，清掉不再可选的楼栋
-        val allowed = uiState.value.buildingOptions.toSet()
+        val next = selectedCommunities.value.toggle(name)
+        selectedCommunities.value = next
+        // 小区变化后，清掉不再可选的楼栋（基于最新数据与新的选择，而不是变化前的 uiState）
+        val allowed = communityBuildings
+            .filter { next.isEmpty() || it.first in next }
+            .map { it.second }
+            .toSet()
         selectedBuildings.value = selectedBuildings.value.filter { it in allowed }.toSet()
     }
 

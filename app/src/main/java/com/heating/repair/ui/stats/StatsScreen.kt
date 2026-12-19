@@ -2,6 +2,7 @@ package com.heating.repair.ui.stats
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,8 +57,10 @@ import com.heating.repair.ui.components.StatusBadge
 import com.heating.repair.util.TimeFormat
 import com.heating.repair.util.VisitTime
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -105,7 +108,10 @@ fun StatsScreen(
                 .padding(horizontal = 16.dp)
         ) {
             // ---- 分组维度 ----
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 StatsDimension.entries.forEach { dim ->
                     FilterChip(
                         selected = state.dimension == dim,
@@ -119,6 +125,7 @@ fun StatsScreen(
 
             // ---- 多条件并行筛选 ----
             Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -147,6 +154,7 @@ fun StatsScreen(
             Spacer(Modifier.height(6.dp))
 
             Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -163,6 +171,7 @@ fun StatsScreen(
 
             // 日期依据（影响日期区间筛选与「按日期」分组）
             Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -238,7 +247,9 @@ fun StatsScreen(
     }
 
     if (showFromPicker) {
-        val pickerState = rememberDatePickerState(initialSelectedDateMillis = state.dateFrom)
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = state.dateFrom?.let(::localDateToUtcMillis)
+        )
         DatePickerDialog(
             onDismissRequest = { showFromPicker = false },
             confirmButton = {
@@ -256,7 +267,9 @@ fun StatsScreen(
     }
 
     if (showToPicker) {
-        val pickerState = rememberDatePickerState(initialSelectedDateMillis = state.dateTo)
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = state.dateTo?.let(::localDateToUtcMillis)
+        )
         DatePickerDialog(
             onDismissRequest = { showToPicker = false },
             confirmButton = {
@@ -407,3 +420,15 @@ private fun MultiSelectDialog(
 
 private fun dateText(timestamp: Long?): String? =
     timestamp?.let { SimpleDateFormat("MM-dd", Locale.CHINA).format(Date(it)) }
+
+/**
+ * DatePicker 用 UTC 0 点表示「哪一天」；本地 startOfDay 直接传过去会显示成前一天。
+ * 这里把本地日期的年月日转成 UTC 0 点毫秒。
+ */
+private fun localDateToUtcMillis(localMillis: Long): Long {
+    val local = Calendar.getInstance().apply { timeInMillis = localMillis }
+    return Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+        clear()
+        set(local.get(Calendar.YEAR), local.get(Calendar.MONTH), local.get(Calendar.DAY_OF_MONTH), 0, 0, 0)
+    }.timeInMillis
+}

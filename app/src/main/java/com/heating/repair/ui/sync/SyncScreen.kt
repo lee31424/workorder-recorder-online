@@ -70,6 +70,11 @@ fun SyncScreen(onBack: () -> Unit) {
     var editingOperator by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
 
+    // 操作人已更新（绑定完成）后退出编辑态，回到只读的"操作人：xxx"卡片
+    LaunchedEffect(state.operatorName) {
+        if (state.operatorName.isNotBlank()) editingOperator = false
+    }
+
     LaunchedEffect(viewModel.message) {
         viewModel.message?.let {
             snackbarHostState.showSnackbar(it)

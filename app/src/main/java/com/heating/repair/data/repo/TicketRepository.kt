@@ -8,6 +8,7 @@ import com.heating.repair.model.HistoryAction
 import com.heating.repair.model.TicketSource
 import com.heating.repair.model.TicketStatus
 import com.heating.repair.model.VisitResult
+import com.heating.repair.data.sync.SyncStore
 import com.heating.repair.util.TextClean
 import com.heating.repair.util.VisitTime
 import kotlinx.coroutines.flow.Flow
@@ -33,7 +34,7 @@ class TicketRepository(
     private val operatorProvider: () -> String = { "" },
     private val clock: () -> Long = System::currentTimeMillis,
     private val transactionRunner: TransactionRunner = NoOpTransactionRunner
-) {
+) : SyncStore {
 
     private val writeMutex = Mutex()
 
@@ -369,7 +370,7 @@ class TicketRepository(
     }
 
     suspend fun allTickets(): List<TicketEntity> = ticketDao.findAll()
-    suspend fun allHistory(): List<HistoryEntity> = historyDao.findAll()
+    override suspend fun allHistory(): List<HistoryEntity> = historyDao.findAll()
 
     /**
      * 回收站自动清理：删除时间早于保留期的工单会被永久删除。
@@ -408,21 +409,21 @@ class TicketRepository(
 
     // ---------------- 同步支持（写操作同样走事务 + 写互斥，但不触发本地改动通知） ----------------
 
-    suspend fun findRaw(id: String): TicketEntity? = ticketDao.findById(id)
+    override suspend fun findRaw(id: String): TicketEntity? = ticketDao.findById(id)
 
     /** 所有还没同步到服务端的工单（含已软删除的，删除也要传播） */
-    suspend fun pendingForSync(): List<TicketEntity> =
+    override suspend fun pendingForSync(): List<TicketEntity> =
         ticketDao.findAll().filter { it.syncState != SYNC_SYNCED }
 
-    suspend fun pendingCount(): Int =
+    override suspend fun pendingCount(): Int =
         ticketDao.findAll().count { it.syncState != SYNC_SYNCED }
 
-    suspend fun upsertRaw(ticket: TicketEntity) {
+    override suspend fun upsertRaw(ticket: TicketEntity) {
         write(notify = false) { ticketDao.upsert(ticket) }
     }
 
     /** 推送成功后落库：更新版本号与快照，标记已同步 */
-    suspend fun markSynced(id: String, newRev: Int, snapshotJson: String) {
+    override suspend fun markSynced(id: String, newRev: Int, snapshotJson: String) {
         write(notify = false) {
             val ticket = ticketDao.findById(id) ?: return@write
             ticketDao.upsert(
@@ -435,16 +436,16 @@ class TicketRepository(
         }
     }
 
-    suspend fun insertRemoteHistory(items: List<HistoryEntity>) {
+    override suspend fun insertRemoteHistory(items: List<HistoryEntity>) {
         if (items.isEmpty()) return
         write(notify = false) {
             historyDao.insertAll(items.map { it.copy(synced = true) })
         }
     }
 
-    suspend fun pendingHistory(): List<HistoryEntity> = historyDao.pendingSync()
+    override suspend fun pendingHistory(): List<HistoryEntity> = historyDao.pendingSync()
 
-    suspend fun markHistorySynced(ids: List<String>) {
+    override suspend fun markHistorySynced(ids: List<String>) {
         if (ids.isEmpty()) return
         write(notify = false) { historyDao.markSynced(ids) }
     }

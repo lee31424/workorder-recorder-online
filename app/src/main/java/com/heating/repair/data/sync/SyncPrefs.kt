@@ -7,12 +7,12 @@ import java.security.SecureRandom
 import java.util.Base64
 
 /** 同步配置与状态（本地保存） */
-class SyncPrefs(context: Context) {
+class SyncPrefs(context: Context) : SyncStateStore {
 
     private val prefs = context.getSharedPreferences("sync_prefs", Context.MODE_PRIVATE)
 
     private val _state = MutableStateFlow(load())
-    val state: StateFlow<SyncState> = _state
+    override val state: StateFlow<SyncState> = _state
 
     data class SyncState(
         val enabled: Boolean = false,
@@ -22,7 +22,11 @@ class SyncPrefs(context: Context) {
         val serverId: String = "",
         val lastSeq: Long = 0,
         val lastSyncAt: Long = 0,
-        val lastError: String = ""
+        val lastError: String = "",
+        /** 最近一次同步合并了多少条冲突（等待用户查看/确认） */
+        val conflictCount: Int = 0,
+        val conflictIds: List<String> = emptyList(),
+        val conflictAt: Long = 0
     ) {
         val paired: Boolean get() = token.isNotBlank() && baseUrl.isNotBlank() && operatorName.isNotBlank()
     }
@@ -37,7 +41,11 @@ class SyncPrefs(context: Context) {
         serverId = prefs.getString(KEY_SERVER_ID, "").orEmpty(),
         lastSeq = prefs.getLong(KEY_LAST_SEQ, 0L),
         lastSyncAt = prefs.getLong(KEY_LAST_SYNC, 0L),
-        lastError = prefs.getString(KEY_ERROR, "").orEmpty()
+        lastError = prefs.getString(KEY_ERROR, "").orEmpty(),
+        conflictCount = prefs.getInt(KEY_CONFLICT_COUNT, 0),
+        conflictIds = prefs.getString(KEY_CONFLICT_IDS, "").orEmpty()
+            .split(',').map { it.trim() }.filter { it.isNotEmpty() },
+        conflictAt = prefs.getLong(KEY_CONFLICT_AT, 0L)
     )
 
     fun setEnabled(enabled: Boolean) = update { it.copy(enabled = enabled) }
@@ -45,7 +53,7 @@ class SyncPrefs(context: Context) {
     fun setBaseUrl(url: String) = update { it.copy(baseUrl = url.trim().trimEnd('/')) }
 
     /** 绑定成功：记住操作人 + 机器码（deviceId 已在本地持久化） */
-    fun saveBind(baseUrl: String, token: String, operatorName: String, serverId: String) =
+    override fun saveBind(baseUrl: String, token: String, operatorName: String, serverId: String) =
         update {
             it.copy(
                 enabled = true,
@@ -57,15 +65,35 @@ class SyncPrefs(context: Context) {
             )
         }
 
-    fun setLastSeq(seq: Long) = update { it.copy(lastSeq = seq) }
+    override fun setLastSeq(seq: Long) = update { it.copy(lastSeq = seq) }
 
-    fun markSynced(at: Long = System.currentTimeMillis()) =
+    override fun markSynced(at: Long) =
         update { it.copy(lastSyncAt = at, lastError = "") }
 
-    fun setError(message: String) = update { it.copy(lastError = message) }
+    override fun setError(message: String) = update { it.copy(lastError = message) }
+
+    /** 记录本轮同步中发生冲突并已自动合并的工单（等用户查看/确认） */
+    override fun recordConflicts(ids: List<String>) {
+        val distinct = ids.distinct()
+        if (distinct.isEmpty()) return
+        update {
+            it.copy(
+                conflictCount = distinct.size,
+                conflictIds = distinct,
+                conflictAt = System.currentTimeMillis()
+            )
+        }
+    }
+
+    override fun clearConflicts() = update {
+        it.copy(conflictCount = 0, conflictIds = emptyList(), conflictAt = 0)
+    }
 
     fun unpair() = update {
-        it.copy(enabled = false, token = "", operatorName = "", serverId = "", lastSeq = 0, lastError = "")
+        it.copy(
+            enabled = false, token = "", operatorName = "", serverId = "", lastSeq = 0, lastError = "",
+            conflictCount = 0, conflictIds = emptyList(), conflictAt = 0
+        )
     }
 
     /**
@@ -95,6 +123,9 @@ class SyncPrefs(context: Context) {
             .putLong(KEY_LAST_SEQ, next.lastSeq)
             .putLong(KEY_LAST_SYNC, next.lastSyncAt)
             .putString(KEY_ERROR, next.lastError)
+            .putInt(KEY_CONFLICT_COUNT, next.conflictCount)
+            .putString(KEY_CONFLICT_IDS, next.conflictIds.joinToString(","))
+            .putLong(KEY_CONFLICT_AT, next.conflictAt)
             .apply()
         _state.value = next
     }
@@ -109,5 +140,8 @@ class SyncPrefs(context: Context) {
         const val KEY_LAST_SYNC = "last_sync_at"
         const val KEY_ERROR = "last_error"
         const val KEY_BIND_REQUEST_KEY = "bind_request_key"
+        const val KEY_CONFLICT_COUNT = "conflict_count"
+        const val KEY_CONFLICT_IDS = "conflict_ids"
+        const val KEY_CONFLICT_AT = "conflict_at"
     }
 }

@@ -109,7 +109,7 @@ fun TicketDetailScreen(
                 onBack()
             },
             title = { Text("工单已被删除") },
-            text = { Text("这张工单在服务端已被删除，本机已同步移入「最近删除」。") },
+            text = { Text("这张工单在服务端已被删除，本机将同步移入「最近删除」（删除时间与操作人以服务端记录为准）。") },
             confirmButton = {
                 TextButton(onClick = {
                     viewModel.dismissDeleted()

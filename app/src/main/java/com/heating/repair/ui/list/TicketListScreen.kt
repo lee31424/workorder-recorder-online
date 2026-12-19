@@ -99,10 +99,11 @@ fun TicketListScreen(
     val app = context.applicationContext as HeatingApp
     val viewModel: TicketListViewModel = viewModel(
         factory = viewModelFactory {
-            initializer { TicketListViewModel(app.graph.repository) }
+            initializer { TicketListViewModel(app.graph.repository, app.graph.syncPrefs) }
         }
     )
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val syncState by app.graph.syncPrefs.state.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -246,6 +247,30 @@ fun TicketListScreen(
                     }
                 }
         ) {
+            if (syncState.conflictCount > 0 && syncState.conflictIds.isNotEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                ) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text(
+                            text = "同步冲突：${syncState.conflictCount} 条工单已自动合并（删除优先），请核对",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = {
+                                syncState.conflictIds.firstOrNull()?.let(onOpenTicket)
+                            }) { Text("查看") }
+                            TextButton(onClick = viewModel::dismissConflictNotice) { Text("知道了") }
+                        }
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = state.query,
                 onValueChange = viewModel::setQuery,

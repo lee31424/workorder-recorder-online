@@ -226,6 +226,7 @@ fun SyncScreen(onBack: () -> Unit) {
                     Text(
                         when {
                             viewModel.busy -> "绑定中…"
+                            viewModel.bindTimedOut -> "继续查询审批"
                             state.paired -> "保存并重新绑定"
                             viewModel.needsResubmit -> "重新申请"
                             else -> "绑定"

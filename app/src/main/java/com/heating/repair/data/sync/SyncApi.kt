@@ -10,7 +10,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.TimeUnit
 
 /** 与服务端通信（OkHttp + kotlinx.serialization） */
-class SyncApi {
+class SyncApi : SyncRemote {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -36,13 +36,13 @@ class SyncApi {
      * - 4xx：被拒绝 / 需要密钥 / 已有其他申请
      * 旧服务端收到 requestKey 会忽略并直接返回 200，因此新 App 兼容旧服务端。
      */
-    suspend fun bind(
+    override suspend fun bind(
         baseUrl: String,
         operatorName: String,
         deviceId: String,
         deviceName: String,
         requestKey: String,
-        resubmit: Boolean = false
+        resubmit: Boolean
     ): Result<BindOutcome> {
         val payload = json.encodeToString(
             BindRequest.serializer(),
@@ -70,7 +70,7 @@ class SyncApi {
         }
     }
 
-    suspend fun changes(baseUrl: String, token: String, since: Long, limit: Int = 500): Result<ChangesResponse> =
+    override suspend fun changes(baseUrl: String, token: String, since: Long, limit: Int): Result<ChangesResponse> =
         request(
             url = "${normalize(baseUrl)}/v1/changes?since=$since&limit=$limit",
             token = token,
@@ -78,8 +78,8 @@ class SyncApi {
             method = "GET"
         ).mapCatching { json.decodeFromString(ChangesResponse.serializer(), it) }
 
-    suspend fun push(baseUrl: String, token: String, request0: PushRequest): Result<PushResponse> {
-        val payload = json.encodeToString(PushRequest.serializer(), request0)
+    override suspend fun push(baseUrl: String, token: String, request: PushRequest): Result<PushResponse> {
+        val payload = json.encodeToString(PushRequest.serializer(), request)
         return request(
             url = "${normalize(baseUrl)}/v1/push",
             token = token,
@@ -136,11 +136,11 @@ class SyncApi {
     private fun normalize(baseUrl: String): String = normalizeSyncUrl(baseUrl)
 
     /** 长轮询：等服务端有新变更（或超时返回当前 seq），用于准实时同步 */
-    suspend fun waitChange(
+    override suspend fun waitChange(
         baseUrl: String,
         token: String,
         since: Long,
-        timeoutSec: Int = 25
+        timeoutSec: Int
     ): Result<Long> {
         val url = "${normalize(baseUrl)}/v1/wait?since=$since&timeout=$timeoutSec"
         return request(url = url, token = token, body = null, method = "GET", readTimeoutMs = (timeoutSec + 10) * 1000L)
@@ -148,7 +148,7 @@ class SyncApi {
     }
 
     /** 查询服务端上这张工单是否已被删除 */
-    suspend fun ticketState(
+    override suspend fun ticketState(
         baseUrl: String,
         token: String,
         id: String

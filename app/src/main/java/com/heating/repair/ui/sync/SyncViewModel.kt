@@ -39,6 +39,10 @@ class SyncViewModel(
     var needsResubmit by mutableStateOf(false)
         private set
 
+    /** 5 分钟等待超时：申请与密钥都保留，用户可继续查询原申请 */
+    var bindTimedOut by mutableStateOf(false)
+        private set
+
     private var bindJob: Job? = null
 
     init {
@@ -72,6 +76,7 @@ class SyncViewModel(
         val requestKey = prefs.bindRequestKey()
         val resubmit = needsResubmit
         needsResubmit = false
+        bindTimedOut = false
         busy = true
         bindJob = viewModelScope.launch {
             val deadline = System.currentTimeMillis() + MAX_BIND_WAIT_MS
@@ -90,6 +95,7 @@ class SyncViewModel(
                             is BindOutcome.Approved -> {
                                 busy = false
                                 waitingApproval = false
+                                bindTimedOut = false
                                 message = "绑定成功：${outcome.response.operatorName}"
                                 refreshPending()
                                 return@launch
@@ -112,7 +118,8 @@ class SyncViewModel(
                     if (System.currentTimeMillis() >= deadline) {
                         busy = false
                         waitingApproval = false
-                        message = "等待审批超时，可重新提交申请或联系管理员"
+                        bindTimedOut = true
+                        message = "等待审批超时：申请仍保留，点「继续查询审批」可继续查询原申请"
                         return@launch
                     }
                     delay(POLL_INTERVAL_MS)
@@ -128,6 +135,7 @@ class SyncViewModel(
         cancelBindJob()
         waitingApproval = false
         busy = false
+        bindTimedOut = false
         message = "已取消等待；如需绑定请重新提交"
     }
 
@@ -156,6 +164,7 @@ class SyncViewModel(
         waitingApproval = false
         busy = false
         needsResubmit = false
+        bindTimedOut = false
         prefs.unpair()
         message = "已解除绑定，回到纯离线"
         refreshPending()

@@ -28,7 +28,9 @@ class TicketDetailViewModel(
             val deleted = runCatching { engine.isDeletedOnServer(ticketId) }.getOrNull()
             if (deleted == true) {
                 _deletedOnServer.value = true
-                repository.softDelete(ticketId)
+                // 不把远端删除写成"当前操作人本地删除"：
+                // 触发同步，由 pull 应用服务端墓碑（原始删除时间 + 服务端删除历史）。
+                runCatching { engine.syncNow() }
             }
         }
     }

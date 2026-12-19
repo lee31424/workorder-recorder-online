@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.heating.repair.data.entity.TicketEntity
 import com.heating.repair.data.repo.TicketRepository
+import com.heating.repair.data.sync.SyncPrefs
 import com.heating.repair.model.TicketStatus
 import com.heating.repair.model.VisitResult
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,13 +50,21 @@ data class TicketListUiState(
     val loaded: Boolean = false
 )
 
-class TicketListViewModel(private val repository: TicketRepository) : ViewModel() {
+class TicketListViewModel(
+    private val repository: TicketRepository,
+    private val syncPrefs: SyncPrefs
+) : ViewModel() {
 
     private val query = MutableStateFlow("")
     /** 默认打开「未完成」页签 */
     private val filter = MutableStateFlow(TicketFilter.UNDONE)
     private val communityFilter = MutableStateFlow<String?>(null)
     private val sort = MutableStateFlow(TicketSort.UPDATED)
+
+    /** 用户已查看/确认同步冲突提示 */
+    fun dismissConflictNotice() {
+        syncPrefs.clearConflicts()
+    }
 
     val uiState: StateFlow<TicketListUiState> = combine(
         repository.observeActive(),

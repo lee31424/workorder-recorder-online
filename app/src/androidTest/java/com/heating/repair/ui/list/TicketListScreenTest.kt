@@ -509,6 +509,9 @@ class TicketListScreenTest {
         composeRule.onNodeWithTag("ticket_search_field").assertIsDisplayed()
         composeRule.onNodeWithTag("community_filter").assertTextContains("全部小区")
         assertEquals(0, exitCount.get())
+        // 等菜单 Popup 的返回回调与收起动画彻底结束，避免紧接着的返回键被正在关闭的 Popup 吞掉
+        Thread.sleep(400)
+        composeRule.waitForIdle()
         // 菜单关闭后再返回才进入退出确认
         pressSystemBack()
         waitForTextContains("再按一次退出")

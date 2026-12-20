@@ -7,14 +7,18 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -22,9 +26,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -67,6 +73,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -94,11 +101,13 @@ fun TicketListScreen(
     onImport: () -> Unit,
     onSettings: () -> Unit,
     onOpenTrash: () -> Unit,
-    onOpenStats: () -> Unit
+    onOpenStats: () -> Unit,
+    // 仅用于 instrumented UI 测试注入基于内存数据库的 ViewModel；正常页面不传
+    viewModelOverride: TicketListViewModel? = null
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as HeatingApp
-    val viewModel: TicketListViewModel = viewModel(
+    val viewModel: TicketListViewModel = viewModelOverride ?: viewModel(
         factory = viewModelFactory {
             initializer { TicketListViewModel(app.graph.repository, app.graph.syncPrefs) }
         }
@@ -236,7 +245,7 @@ fun TicketListScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
-        Column(
+        Box(
             modifier = Modifier
                 .padding(padding)
                 .fillMaxSize()
@@ -249,167 +258,224 @@ fun TicketListScreen(
                     }
                 }
         ) {
-            if (syncState.conflictCount > 0 && syncState.conflictIds.isNotEmpty()) {
-                Surface(
-                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp)
-                ) {
-                    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        Text(
-                            text = "同步冲突：${syncState.conflictCount} 条工单已自动合并（删除优先），请核对",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer
-                        )
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            TextButton(onClick = {
-                                syncState.conflictIds.firstOrNull()?.let(onOpenTicket)
-                            }) { Text("查看") }
-                            TextButton(onClick = viewModel::dismissConflictNotice) { Text("知道了") }
-                        }
-                    }
-                }
-            }
-
-            OutlinedTextField(
-                value = state.query,
-                onValueChange = viewModel::setQuery,
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                placeholder = { Text("搜索小区 / 房号 / 姓名 / 电话 / 描述") }
-            )
-
-            Spacer(Modifier.height(8.dp))
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TicketFilter.ordered.forEach { filter ->
-                    FilterChip(
-                        // 搜索时跨全部工单，页签不再表示范围；点页签会退出搜索并按该页签过滤
-                        selected = state.query.isBlank() && state.filter == filter,
-                        onClick = {
-                            if (state.query.isNotBlank()) viewModel.setQuery("")
-                            viewModel.setFilter(filter)
-                        },
-                        label = { Text(filter.label) }
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+            PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = onRefresh,
+                modifier = Modifier.fillMaxSize()
             ) {
-                CommunityFilter(
-                    communities = state.communities,
-                    selected = state.community,
-                    onSelect = viewModel::setCommunityFilter
-                )
-                Box {
-                    OutlinedButton(onClick = { sortMenuExpanded = true }) {
-                        Text(
-                            text = "排序：${state.sort.label}",
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = sortMenuExpanded,
-                        onDismissRequest = { sortMenuExpanded = false }
-                    ) {
-                        TicketSort.ordered.forEach { option ->
-                            DropdownMenuItem(
-                                text = { Text(option.label) },
-                                onClick = {
-                                    viewModel.setSort(option)
-                                    sortMenuExpanded = false
+                // 搜索/筛选区作为 LazyColumn 的第一个条目：随列表上滑自然折叠，下滑重新出现。
+                // 标题栏、底部栏和 FAB 固定在 Scaffold 上不参与滚动；筛选条件在 ViewModel 里，
+                // 折叠/展开（甚至条目被回收）都不会丢失。
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imePadding()
+                        .testTag("ticket_list"),
+                    contentPadding = PaddingValues(bottom = 8.dp)
+                ) {
+                    item(key = "list_header") {
+                        Column(Modifier.fillMaxWidth()) {
+                            if (syncState.conflictCount > 0 && syncState.conflictIds.isNotEmpty()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                    shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 8.dp)
+                                ) {
+                                    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                        Text(
+                                            text = "同步冲突：${syncState.conflictCount} 条工单已自动合并（删除优先），请核对",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                                        )
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                            TextButton(onClick = {
+                                                syncState.conflictIds.firstOrNull()?.let(onOpenTicket)
+                                            }) { Text("查看") }
+                                            TextButton(onClick = viewModel::dismissConflictNotice) { Text("知道了") }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 搜索框：强制单行（singleLine + maxLines=1），提示词不再含「描述」；
+                            // 但搜索匹配仍包含报修内容 ticket.content，搜索能力不变。
+                            // 高度：默认字体约 56dp（在 52~56dp 内）；大字体时允许按字体自然增高，避免文字被裁切。
+                            OutlinedTextField(
+                                value = state.query,
+                                onValueChange = viewModel::setQuery,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .testTag("ticket_search_field"),
+                                singleLine = true,
+                                maxLines = 1,
+                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                placeholder = {
+                                    Text(
+                                        text = TICKET_SEARCH_PLACEHOLDER,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             )
+
+                            Spacer(Modifier.height(8.dp))
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                TicketFilter.ordered.forEach { filter ->
+                                    FilterChip(
+                                        // 搜索时跨全部工单，页签不再表示范围；点页签会退出搜索并按该页签过滤
+                                        selected = state.query.isBlank() && state.filter == filter,
+                                        onClick = {
+                                            if (state.query.isNotBlank()) viewModel.setQuery("")
+                                            viewModel.setFilter(filter)
+                                        },
+                                        label = { Text(filter.label) }
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(8.dp))
+
+                            // 小区 + 楼栋二级联动筛选：同一行、等宽，不挤压不换行
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CommunityFilter(
+                                    communities = state.communities,
+                                    selected = state.community,
+                                    onSelect = viewModel::setCommunityFilter,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                BuildingFilter(
+                                    buildings = state.buildings,
+                                    selected = state.building,
+                                    enabled = state.community != null,
+                                    onSelect = viewModel::setBuildingFilter,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            Spacer(Modifier.height(4.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box {
+                                    OutlinedButton(onClick = { sortMenuExpanded = true }) {
+                                        Text(
+                                            text = "排序：${state.sort.label}",
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = sortMenuExpanded,
+                                        onDismissRequest = { sortMenuExpanded = false }
+                                    ) {
+                                        TicketSort.ordered.forEach { option ->
+                                            DropdownMenuItem(
+                                                text = { Text(option.label) },
+                                                modifier = Modifier.testTag("sort_option_${option.name}"),
+                                                onClick = {
+                                                    viewModel.setSort(option)
+                                                    sortMenuExpanded = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.weight(1f))
+                                if (selectionMode) {
+                                    TextButton(onClick = {
+                                        selectedIds = state.items.map { it.id }.toSet()
+                                    }) { Text("全选") }
+                                }
+                            }
+
+                            Spacer(Modifier.height(4.dp))
+
+                            Text(
+                                text = if (state.query.isNotBlank()) {
+                                    "找到 ${state.items.size} 条（搜索范围：全部工单，含更早工单）"
+                                } else {
+                                    "共 ${state.activeTotal} 条 · 未完成 ${state.undoneCount} 条 · 更早 ${state.archiveCount} 条"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("ticket_count")
+                            )
+
+                            Spacer(Modifier.height(4.dp))
                         }
                     }
-                }
-                Spacer(Modifier.weight(1f))
-                if (selectionMode) {
-                    TextButton(onClick = {
-                        selectedIds = state.items.map { it.id }.toSet()
-                    }) { Text("全选") }
-                }
-            }
 
-            Spacer(Modifier.height(4.dp))
-
-            Text(
-                text = if (state.query.isNotBlank()) {
-                    "找到 ${state.items.size} 条（搜索范围：全部工单，含更早工单）"
-                } else {
-                    "共 ${state.activeTotal} 条 · 未完成 ${state.undoneCount} 条 · 更早 ${state.archiveCount} 条"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Spacer(Modifier.height(4.dp))
-
-            if (state.loaded && state.items.isEmpty()) {
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = emptyText(state.filter),
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "点右下角「＋」把微信报修消息粘贴进来",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            } else {
-                PullToRefreshBox(
-                    isRefreshing = refreshing,
-                    onRefresh = onRefresh,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(items = state.items, key = { it.id }) { ticket ->
-                        val isSelected = selectedIds.contains(ticket.id)
-                        TicketCard(
-                            ticket = ticket,
-                            selectionMode = selectionMode,
-                            selected = isSelected,
-                            armed = armedTicketId == ticket.id,
-                            onClick = {
-                                when {
-                                    armedTicketId != null -> armedTicketId = null
-                                    selectionMode -> {
-                                        selectedIds = if (isSelected) selectedIds - ticket.id
-                                        else selectedIds + ticket.id
+                    if (state.loaded && state.items.isEmpty()) {
+                        item(key = "empty") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 72.dp, bottom = 24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = emptyText(state.filter),
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "点右下角「＋」把微信报修消息粘贴进来",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else {
+                        items(items = state.items, key = { it.id }) { ticket ->
+                            val isSelected = selectedIds.contains(ticket.id)
+                            TicketCard(
+                                ticket = ticket,
+                                selectionMode = selectionMode,
+                                selected = isSelected,
+                                armed = armedTicketId == ticket.id,
+                                onClick = {
+                                    when {
+                                        armedTicketId != null -> armedTicketId = null
+                                        selectionMode -> {
+                                            selectedIds = if (isSelected) selectedIds - ticket.id
+                                            else selectedIds + ticket.id
+                                        }
+                                        else -> onOpenTicket(ticket.id)
                                     }
-                                    else -> onOpenTicket(ticket.id)
-                                }
-                            },
-                            onLongClick = {
-                                selectionMode = true
-                                selectedIds = selectedIds + ticket.id
-                            },
-                            onArm = { armedTicketId = ticket.id },
-                            onCancelArm = { armedTicketId = null },
-                            onDelete = {
-                                armedTicketId = null
-                                viewModel.delete(ticket.id)
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("已移到最近删除")
-                                }
-                            },
-                            onSetStatus = { status -> viewModel.setStatus(ticket.id, status) },
-                            onRequestComplete = { resultDialogTicket = ticket },
-                            onDial = { dial(ticket.phone) }
-                        )
-                    }
+                                },
+                                onLongClick = {
+                                    selectionMode = true
+                                    selectedIds = selectedIds + ticket.id
+                                },
+                                onArm = { armedTicketId = ticket.id },
+                                onCancelArm = { armedTicketId = null },
+                                onDelete = {
+                                    armedTicketId = null
+                                    viewModel.delete(ticket.id)
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("已移到最近删除")
+                                    }
+                                },
+                                onSetStatus = { status -> viewModel.setStatus(ticket.id, status) },
+                                onRequestComplete = { resultDialogTicket = ticket },
+                                onDial = { dial(ticket.phone) }
+                            )
+                        }
                     }
                 }
             }
@@ -505,16 +571,31 @@ private fun DraggableFab(
 private fun CommunityFilter(
     communities: List<String>,
     selected: String?,
-    onSelect: (String?) -> Unit
+    onSelect: (String?) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton(onClick = { expanded = true }) {
-            Text(selected ?: "全部小区")
+    Box(modifier) {
+        OutlinedButton(
+            onClick = { expanded = true },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("community_filter"),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = selected ?: "全部小区",
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
                 text = { Text("全部小区") },
+                modifier = Modifier.testTag("community_option_all"),
                 onClick = {
                     onSelect(null)
                     expanded = false
@@ -523,8 +604,68 @@ private fun CommunityFilter(
             communities.forEach { community ->
                 DropdownMenuItem(
                     text = { Text(community) },
+                    modifier = Modifier.testTag("community_option_$community"),
                     onClick = {
                         onSelect(community)
+                        expanded = false
+                    }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 第二级楼栋筛选：
+ * - 只有选择了具体小区（enabled）才可点；未选小区时禁用且菜单不展开
+ * - 选项来自当前小区已有工单里的楼栋（自然排序、去重），默认「全部楼栋」
+ */
+@Composable
+private fun BuildingFilter(
+    buildings: List<String>,
+    selected: String?,
+    enabled: Boolean,
+    onSelect: (String?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    // 切回「全部小区」或数据变化导致不可用时，收起已打开的菜单
+    LaunchedEffect(enabled) {
+        if (!enabled) expanded = false
+    }
+    Box(modifier) {
+        OutlinedButton(
+            onClick = { expanded = true },
+            enabled = enabled,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("building_filter"),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = selected ?: "全部楼栋",
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+        }
+        DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text("全部楼栋") },
+                modifier = Modifier.testTag("building_option_all"),
+                onClick = {
+                    onSelect(null)
+                    expanded = false
+                }
+            )
+            buildings.forEach { building ->
+                DropdownMenuItem(
+                    text = { Text(building) },
+                    modifier = Modifier.testTag("building_option_$building"),
+                    onClick = {
+                        onSelect(building)
                         expanded = false
                     }
                 )

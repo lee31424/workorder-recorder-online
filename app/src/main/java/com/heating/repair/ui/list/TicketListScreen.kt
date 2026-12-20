@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -274,17 +275,21 @@ fun TicketListScreen(
             )
         },
         bottomBar = {
-            Surface(color = MaterialTheme.colorScheme.surface) {
-                Text(
-                    text = "by Lee0.0",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(end = 14.dp, bottom = 4.dp, top = 2.dp)
-                )
+            // 键盘打开时隐藏这条小底栏：否则它被键盘盖住却仍占 Scaffold 内容底部 padding，
+            // 会在键盘上方留下一条空白
+            if (!imeVisible) {
+                Surface(color = MaterialTheme.colorScheme.surface) {
+                    Text(
+                        text = "by Lee0.0",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(end = 14.dp, bottom = 4.dp, top = 2.dp)
+                    )
+                }
             }
         },
         floatingActionButton = {
@@ -299,6 +304,8 @@ fun TicketListScreen(
         Box(
             modifier = Modifier
                 .padding(padding)
+                // 把 Scaffold 已给的底部 insets 标记为已消费，imePadding 才不会叠加重算
+                .consumeWindowInsets(padding)
                 .fillMaxSize()
                 .padding(horizontal = 16.dp)
                 .pointerInput(armedTicketId) {

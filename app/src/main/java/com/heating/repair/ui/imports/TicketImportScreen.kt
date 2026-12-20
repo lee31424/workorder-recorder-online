@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -143,7 +144,9 @@ fun TicketImportScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            if (viewModel.drafts.isNotEmpty()) {
+            // 键盘弹出时隐藏底部保存栏：否则 Scaffold 仍为它预留高度，而它实际被键盘盖住，
+            // 会在键盘上方出现一条空白带（解析按钮旁的保存图标仍可用）
+            if (!imeVisible && viewModel.drafts.isNotEmpty()) {
                 Surface(tonalElevation = 3.dp) {
                     Button(
                         onClick = saveSelected,
@@ -162,6 +165,9 @@ fun TicketImportScreen(
         Column(
             modifier = Modifier
                 .padding(padding)
+                // 把 Scaffold 已给的底部 insets 标记为已消费，imePadding 才不会和它叠加重算，
+                // 键盘上方不会多出一条空白
+                .consumeWindowInsets(padding)
                 .fillMaxSize()
                 .imePadding()
                 .padding(horizontal = 16.dp)

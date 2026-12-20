@@ -223,6 +223,19 @@ class TicketImportBackTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("import_save_button").assertIsEnabled()
 
+        // 软键盘弹出时：底部「保存 N 条工单」栏隐藏（避免它被键盘盖住却仍占 Scaffold 底部高度，
+        // 在键盘上方留下一条空白带）；解析按钮旁的保存图标仍可用
+        composeRule.waitUntil(timeoutMillis = 3_000) { isImeVisible() }
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithText("保存 1 条工单").assertCountEquals(0)
+        composeRule.onNodeWithTag("import_save_button").assertIsEnabled()
+        // 收起键盘后底部保存栏回来
+        hideKeyboardIfShownByBack()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("保存 1 条工单").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("保存 1 条工单").assertExists()
+
         // 点保存图标按钮 → 与底部保存按钮同一保存逻辑：写入数据库并回调 onSaved
         composeRule.onNodeWithTag("import_save_button").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000) { savedCount.get() == 1 }

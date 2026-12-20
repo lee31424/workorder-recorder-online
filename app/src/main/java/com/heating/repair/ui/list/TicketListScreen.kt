@@ -15,6 +15,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -395,10 +396,10 @@ fun TicketListScreen(
 
                             Spacer(Modifier.height(8.dp))
 
-                            // 小区 + 楼栋二级联动筛选：同一行、等宽，不挤压不换行
+                            // 全部小区 + 全部楼栋 + 排序：三个筛选入口同一行、等宽，不挤压不换行
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 CommunityFilter(
@@ -414,6 +415,16 @@ fun TicketListScreen(
                                     onSelect = viewModel::setBuildingFilter,
                                     modifier = Modifier.weight(1f)
                                 )
+                                SortFilter(
+                                    sort = state.sort,
+                                    expanded = sortMenuExpanded,
+                                    onExpandedChange = { sortMenuExpanded = it },
+                                    onSelect = { option ->
+                                        viewModel.setSort(option)
+                                        sortMenuExpanded = false
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
 
                             Spacer(Modifier.height(4.dp))
@@ -422,49 +433,24 @@ fun TicketListScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box {
-                                    OutlinedButton(onClick = { sortMenuExpanded = true }) {
-                                        Text(
-                                            text = "排序：${state.sort.label}",
-                                            style = MaterialTheme.typography.labelMedium
-                                        )
-                                    }
-                                    DropdownMenu(
-                                        expanded = sortMenuExpanded,
-                                        onDismissRequest = { sortMenuExpanded = false }
-                                    ) {
-                                        TicketSort.ordered.forEach { option ->
-                                            DropdownMenuItem(
-                                                text = { Text(option.label) },
-                                                modifier = Modifier.testTag("sort_option_${option.name}"),
-                                                onClick = {
-                                                    viewModel.setSort(option)
-                                                    sortMenuExpanded = false
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    text = if (state.query.isNotBlank()) {
+                                        "找到 ${state.items.size} 条（搜索范围：全部工单，含更早工单）"
+                                    } else {
+                                        "共 ${state.activeTotal} 条 · 未完成 ${state.undoneCount} 条 · 更早 ${state.archiveCount} 条"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("ticket_count")
+                                )
                                 if (selectionMode) {
                                     TextButton(onClick = {
                                         selectedIds = state.items.map { it.id }.toSet()
                                     }) { Text("全选") }
                                 }
                             }
-
-                            Spacer(Modifier.height(4.dp))
-
-                            Text(
-                                text = if (state.query.isNotBlank()) {
-                                    "找到 ${state.items.size} 条（搜索范围：全部工单，含更早工单）"
-                                } else {
-                                    "共 ${state.activeTotal} 条 · 未完成 ${state.undoneCount} 条 · 更早 ${state.archiveCount} 条"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("ticket_count")
-                            )
 
                             Spacer(Modifier.height(4.dp))
                         }
@@ -631,16 +617,17 @@ private fun CommunityFilter(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("community_filter"),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
         ) {
             Text(
                 text = selected ?: "全部小区",
+                style = MaterialTheme.typography.labelMedium,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
-            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(20.dp))
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
@@ -690,16 +677,17 @@ private fun BuildingFilter(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("building_filter"),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
         ) {
             Text(
                 text = selected ?: "全部楼栋",
+                style = MaterialTheme.typography.labelMedium,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
-            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(20.dp))
         }
         DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
@@ -719,6 +707,52 @@ private fun BuildingFilter(
                         expanded = false
                     }
                 )
+            }
+        }
+    }
+}
+
+/**
+ * 排序入口（与小区、楼栋同一行）：
+ * - 正常宽度显示「排序：最近更新 / 排序：上门时间」；
+ * - 可用宽度不足（窄屏）或大字体时自动省略「排序：」前缀，只显示当前排序方式，避免挤压换行。
+ */
+@Composable
+private fun SortFilter(
+    sort: TicketSort,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onSelect: (TicketSort) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BoxWithConstraints(modifier) {
+        val compact = maxWidth < 112.dp || LocalDensity.current.fontScale > 1.15f
+        Box {
+            OutlinedButton(
+                onClick = { onExpandedChange(true) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sort_filter"),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = if (compact) sort.label else "排序：${sort.label}",
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(20.dp))
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { onExpandedChange(false) }) {
+                TicketSort.ordered.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(option.label) },
+                        modifier = Modifier.testTag("sort_option_${option.name}"),
+                        onClick = { onSelect(option) }
+                    )
+                }
             }
         }
     }

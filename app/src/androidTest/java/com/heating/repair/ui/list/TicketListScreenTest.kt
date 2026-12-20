@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
@@ -41,6 +42,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 
 /**
  * 首页（TicketListScreen）的 Compose UI 测试（instrumented）：
@@ -253,7 +255,8 @@ class TicketListScreenTest {
         composeRule.onNodeWithText("更早工单").assertIsDisplayed()
         composeRule.onNodeWithTag("community_filter").assertIsDisplayed()
         composeRule.onNodeWithTag("building_filter").assertIsDisplayed()
-        composeRule.onNodeWithText("排序：最近更新").assertIsDisplayed()
+        composeRule.onNodeWithTag("sort_filter").assertIsDisplayed()
+        composeRule.onNodeWithTag("sort_filter").assertTextContains("最近更新", substring = true)
         composeRule.onNodeWithTag("ticket_count").assertIsDisplayed()
         composeRule.onNodeWithTag("building_filter").assertIsNotEnabled()
 
@@ -278,7 +281,7 @@ class TicketListScreenTest {
         swipeDownUntilHeaderVisible()
         composeRule.onNodeWithTag("ticket_search_field").assertIsDisplayed()
         composeRule.onNodeWithTag("ticket_count").assertIsDisplayed()
-        composeRule.onNodeWithText("排序：最近更新").assertIsDisplayed()
+        composeRule.onNodeWithTag("sort_filter").assertIsDisplayed()
 
         // 设置一串条件：状态=全部、小区=测试小区A、楼栋=1号楼、排序=上门时间、搜索=漏水报修
         composeRule.onNodeWithText("全部").performClick()
@@ -290,7 +293,7 @@ class TicketListScreenTest {
         composeRule.onNodeWithTag("building_filter").performClick()
         composeRule.onNodeWithTag("building_option_1号楼").performClick()
         waitForState { it.building == "1号楼" && it.items.size == 24 }
-        composeRule.onNodeWithText("排序：最近更新").performClick()
+        composeRule.onNodeWithTag("sort_filter").performClick()
         composeRule.onNodeWithTag("sort_option_VISIT").performClick()
         waitForState { it.sort == TicketSort.VISIT }
         val field = composeRule.onNodeWithTag("ticket_search_field")
@@ -311,7 +314,7 @@ class TicketListScreenTest {
         composeRule.onNodeWithText("找到 24 条", substring = true).assertExists()
         composeRule.onNodeWithText("测试小区A").assertExists()
         composeRule.onNodeWithText("1号楼").assertExists()
-        composeRule.onNodeWithText("排序：上门时间").assertExists()
+        composeRule.onNodeWithTag("sort_filter").assertTextContains("上门时间", substring = true)
         composeRule.onNodeWithTag("building_filter").assertIsEnabled()
         assertTrue(
             "排序应为上门时间：visitAt 最近的工单排前面",
@@ -325,7 +328,7 @@ class TicketListScreenTest {
         composeRule.onNodeWithText("全部").assertIsSelected()
         composeRule.onNodeWithText("测试小区A").assertExists()
         composeRule.onNodeWithText("1号楼").assertExists()
-        composeRule.onNodeWithText("排序：上门时间").assertExists()
+        composeRule.onNodeWithTag("sort_filter").assertTextContains("上门时间", substring = true)
     }
 
     // ---------------- 需求三：小区 + 楼栋二级联动 ----------------
@@ -510,5 +513,39 @@ class TicketListScreenTest {
         pressSystemBack()
         waitForTextContains("再按一次退出")
         assertEquals(0, exitCount.get())
+    }
+
+    // ---------------- 三个筛选入口同一行 ----------------
+
+    @Test
+    fun filters_community_building_sort_shareOneRow_noWrapNoOverlap() {
+        launchWith(
+            listOf(
+                ticket("row-1", community = "测试小区A", building = "1号楼", content = "一排筛选一"),
+                ticket("row-2", community = "测试小区B", building = "2号楼", content = "一排筛选二")
+            ),
+            awaitCount = "共 2 条"
+        )
+        val rootRight = composeRule.onRoot().fetchSemanticsNode().boundsInRoot.right
+        val community = composeRule.onNodeWithTag("community_filter").fetchSemanticsNode().boundsInRoot
+        val building = composeRule.onNodeWithTag("building_filter").fetchSemanticsNode().boundsInRoot
+        val sort = composeRule.onNodeWithTag("sort_filter").fetchSemanticsNode().boundsInRoot
+
+        // 三个入口在同一水平行：顶部/高度一致
+        assertTrue("小区/楼栋/排序应同一行：community.top=${community.top} building.top=${building.top}", abs(community.top - building.top) <= 1.5f)
+        assertTrue("楼栋/排序应同一行：building.top=${building.top} sort.top=${sort.top}", abs(building.top - sort.top) <= 1.5f)
+        assertTrue("三个按钮应同高：${community.height}/${building.height}/${sort.height}", abs(community.height - sort.height) <= 1.5f)
+
+        // 从左到右依次排列、互不重叠，第三个完整在屏幕内（不换行、不溢出）
+        assertTrue("小区应在楼栋左侧：community.right=${community.right} building.left=${building.left}", community.right <= building.left)
+        assertTrue("楼栋应在排序左侧：building.right=${building.right} sort.left=${sort.left}", building.right <= sort.left)
+        assertTrue("排序按钮应完整在屏幕内：sort.right=${sort.right} rootRight=$rootRight", sort.right <= rootRight)
+        assertTrue("三个按钮等宽：community.width=${community.width} sort.width=${sort.width}", abs(community.width - sort.width) <= 2f)
+
+        // 三个控件均可见；未选小区时楼栋仍为禁用
+        composeRule.onNodeWithTag("community_filter").assertIsDisplayed()
+        composeRule.onNodeWithTag("building_filter").assertIsDisplayed()
+        composeRule.onNodeWithTag("sort_filter").assertIsDisplayed()
+        composeRule.onNodeWithTag("building_filter").assertIsNotEnabled()
     }
 }

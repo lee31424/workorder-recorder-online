@@ -1,8 +1,6 @@
 package com.heating.repair.ui.detail
 
-import android.content.Context
 import android.view.KeyEvent
-import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertCountEquals
@@ -83,20 +81,33 @@ class TicketDetailScreenTest {
         composeRule.waitForIdle()
     }
 
-    private fun hideImeIfShown() {
+    private fun isImeVisible(): Boolean {
+        var visible = false
         composeRule.activityRule.scenario.onActivity { activity ->
-            val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-            imm.hideSoftInputFromWindow(activity.window.decorView.windowToken, 0)
+            val insets = ViewCompat.getRootWindowInsets(activity.window.decorView)
+            visible = insets?.isVisible(WindowInsetsCompat.Type.ime()) == true
         }
+        return visible
+    }
+
+    /** 用系统返回键收起软键盘（键盘可见时第一次返回只收键盘，不触发页面逻辑），等待键盘真正隐藏 */
+    private fun hideKeyboardIfShownByBack() {
+        // performTextInput 只让输入框获得焦点；系统软键盘要过一小会儿才真正显示。
+        // 先等它显示出来再发返回键，否则返回可能被「正在弹出 IME」的返回动画吞掉。
+        runCatching { composeRule.waitUntil(timeoutMillis = 3_000) { isImeVisible() } }
+        composeRule.waitForIdle()
+        if (!isImeVisible()) return
+        pressSystemBack()
+        composeRule.waitUntil(timeoutMillis = 5_000) { !isImeVisible() }
+        // 键盘隐藏后窗口焦点要过一会儿才回到 Activity；等焦点回来再继续发返回键，避免按键被丢
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            var visible = false
-            composeRule.activityRule.scenario.onActivity { activity ->
-                val insets = ViewCompat.getRootWindowInsets(activity.window.decorView)
-                visible = insets?.isVisible(WindowInsetsCompat.Type.ime()) == true
-            }
-            !visible
+            var focused = false
+            composeRule.activityRule.scenario.onActivity { activity -> focused = activity.hasWindowFocus() }
+            focused
         }
         composeRule.waitForIdle()
+        // 等 IME 收起动画结束，避免紧接着的返回键被 IME 返回动画吞掉
+        Thread.sleep(400)
     }
 
     private fun waitForDialogShown() {
@@ -143,7 +154,7 @@ class TicketDetailScreenTest {
 
         // 2) 修改小区字段 → 有未保存修改（先收起键盘，模拟返回前键盘已收起的状态）
         composeRule.onNodeWithTag("detail_community_field").performTextInput("新小区")
-        hideImeIfShown()
+        hideKeyboardIfShownByBack()
         composeRule.onNodeWithTag("detail_community_field").assertTextContains("新小区", substring = true)
 
         // 3) 系统返回：弹确认框，不直接 onBack

@@ -31,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -52,6 +53,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,6 +63,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.heating.repair.HeatingApp
+import com.heating.repair.R
 import com.heating.repair.ui.components.ConfidenceBadge
 import com.heating.repair.ui.components.StatusBadge
 import kotlinx.coroutines.launch
@@ -119,6 +122,14 @@ fun TicketImportScreen(
     }
     BackHandler(enabled = !imeVisible) { requestBack() }
 
+    // 解析按钮旁的保存图标按钮与底部「保存 N 条工单」按钮共用同一保存逻辑
+    val saveSelected: () -> Unit = {
+        viewModel.save {
+            scope.launch { snackbarHostState.showSnackbar("已保存") }
+            onSaved()
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -135,12 +146,7 @@ fun TicketImportScreen(
             if (viewModel.drafts.isNotEmpty()) {
                 Surface(tonalElevation = 3.dp) {
                     Button(
-                        onClick = {
-                            viewModel.save {
-                                scope.launch { snackbarHostState.showSnackbar("已保存") }
-                                onSaved()
-                            }
-                        },
+                        onClick = saveSelected,
                         enabled = selectedCount > 0 && !viewModel.saving,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -190,9 +196,21 @@ fun TicketImportScreen(
                 }
                 Button(
                     onClick = { viewModel.parse() },
-                    enabled = viewModel.inputText.isNotBlank() && !viewModel.parsing
+                    enabled = viewModel.inputText.isNotBlank() && !viewModel.parsing,
+                    modifier = Modifier.testTag("import_parse_button")
                 ) {
                     Text(if (viewModel.parsing) "解析中…" else "解析")
+                }
+                // 解析后可直接保存（与底部保存按钮同一逻辑）；未解析出已勾选工单或保存中时禁用
+                OutlinedIconButton(
+                    onClick = saveSelected,
+                    enabled = selectedCount > 0 && !viewModel.saving,
+                    modifier = Modifier.testTag("import_save_button")
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_save),
+                        contentDescription = "保存工单"
+                    )
                 }
             }
 

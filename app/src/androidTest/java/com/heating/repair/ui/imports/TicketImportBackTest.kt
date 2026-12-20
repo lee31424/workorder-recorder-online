@@ -4,6 +4,8 @@ import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -25,11 +27,13 @@ import com.heating.repair.data.settings.SettingsRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 
 /**
  * 新增工单（粘贴导入）返回交互测试（instrumented，内存 Room + 注入 ViewModel）：
@@ -169,5 +173,63 @@ class TicketImportBackTest {
         composeRule.waitForIdle()
         assertEquals(3, backCount.get())
         composeRule.onAllNodesWithText("放弃未保存的修改？").assertCountEquals(0)
+    }
+
+    @Test
+    fun saveIconButton_nextToParse_isDisabledUntilParsed_thenSavesTicket() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = TicketRepository(
+            ticketDao = database.ticketDao(),
+            historyDao = database.historyDao(),
+            deviceId = "ui-test-device"
+        )
+        viewModel = ImportViewModel(repository, SettingsRepository(context), fromShare = false)
+        val savedCount = AtomicInteger(0)
+        composeRule.setContent {
+            MaterialTheme {
+                TicketImportScreen(
+                    initialText = "",
+                    fromShare = false,
+                    onBack = {},
+                    onSaved = { savedCount.incrementAndGet() },
+                    viewModelOverride = viewModel
+                )
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            composeRule.onAllNodesWithText("粘贴报修").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("import_text_input").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("import_save_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        // 保存图标按钮：解析按钮后面、同一行；图标有「保存工单」无障碍描述；未解析时禁用
+        composeRule.onNodeWithContentDescription("保存工单").assertExists()
+        composeRule.onNodeWithTag("import_save_button").assertIsNotEnabled()
+        val parse = composeRule.onNodeWithTag("import_parse_button").fetchSemanticsNode().boundsInRoot
+        val save = composeRule.onNodeWithTag("import_save_button").fetchSemanticsNode().boundsInRoot
+        assertTrue("保存按钮应在解析按钮右侧：parse.right=${parse.right} save.left=${save.left}", save.left >= parse.right)
+        assertTrue("保存按钮应与解析按钮同一行：parse.top=${parse.top} save.top=${save.top}", abs(parse.top - save.top) <= 2f)
+
+        // 输入文本但还没解析 → 仍禁用
+        composeRule.onNodeWithTag("import_text_input")
+            .performTextInput("长空小区 3-1-301室，小卧室暖气不通，上暖下冰，19992659801")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("import_save_button").assertIsNotEnabled()
+
+        // 点解析 → 解析出 1 条草稿（默认勾选）→ 保存图标按钮启用
+        composeRule.onNodeWithTag("import_parse_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000) { viewModel.drafts.size == 1 && !viewModel.parsing }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("import_save_button").assertIsEnabled()
+
+        // 点保存图标按钮 → 与底部保存按钮同一保存逻辑：写入数据库并回调 onSaved
+        composeRule.onNodeWithTag("import_save_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000) { savedCount.get() == 1 }
+        assertEquals(1, savedCount.get())
+        val stored = runBlocking { database.ticketDao().findAllActive() }
+        assertEquals("应通过保存图标按钮保存 1 条工单", 1, stored.size)
+        assertEquals("长空小区", stored.first().community)
+        assertEquals("301", stored.first().room)
     }
 }

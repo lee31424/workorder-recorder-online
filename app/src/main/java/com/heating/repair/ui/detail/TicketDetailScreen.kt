@@ -7,9 +7,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
@@ -46,6 +48,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -70,11 +75,13 @@ import kotlinx.coroutines.launch
 @Composable
 fun TicketDetailScreen(
     ticketId: String,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    // 仅用于 instrumented UI 测试注入基于内存数据库的 ViewModel；正常页面不传
+    viewModelOverride: TicketDetailViewModel? = null
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as HeatingApp
-    val viewModel: TicketDetailViewModel = viewModel(
+    val viewModel: TicketDetailViewModel = viewModelOverride ?: viewModel(
         factory = viewModelFactory {
             initializer {
                 TicketDetailViewModel(app.graph.repository, ticketId, app.graph.syncEngine)
@@ -107,10 +114,20 @@ fun TicketDetailScreen(
     val dirty = edited != null && ticket != null && edited!!.editableChanged(ticket!!)
     val remoteChanged = ticket != null && edited != null && ticket!!.rev != baseRev && dirty
 
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
+    // 标题栏返回箭头与系统返回 / 全面屏返回手势走同一入口：
+    // 键盘打开时先收起键盘；有未保存草稿时先确认是否放弃；否则返回上一页。
     fun requestBack() {
-        if (dirty) showDiscardDialog = true else onBack()
+        when {
+            imeVisible -> keyboardController?.hide()
+            dirty -> showDiscardDialog = true
+            else -> onBack()
+        }
     }
-    BackHandler(enabled = dirty) { showDiscardDialog = true }
+    // 键盘可见时不注册（让 IME 先收起键盘）；其余情况统一走 requestBack
+    BackHandler(enabled = !imeVisible) { requestBack() }
 
     // 打开详情先向服务端确认；停留在详情页期间也定期复核
     LaunchedEffect(ticketId) {
@@ -301,7 +318,9 @@ fun TicketDetailScreen(
                 onValueChange = { edited = current.copy(community = it) },
                 label = { Text("小区") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("detail_community_field")
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(

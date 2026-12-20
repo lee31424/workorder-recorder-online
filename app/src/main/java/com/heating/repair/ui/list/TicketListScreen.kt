@@ -1,7 +1,12 @@
 package com.heating.repair.ui.list
 
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.ContextWrapper
 import android.net.Uri
+import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -24,6 +29,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -62,6 +69,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -94,6 +102,16 @@ import com.heating.repair.util.VisitTime
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+/** 主页面「再按一次退出」的确认窗口（毫秒） */
+private const val EXIT_CONFIRM_WINDOW_MS = 2_000L
+
+/** 从 Compose 的 Context 找到宿主 Activity（用于主页面二次返回后真正退出） */
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TicketListScreen(
@@ -103,7 +121,9 @@ fun TicketListScreen(
     onOpenTrash: () -> Unit,
     onOpenStats: () -> Unit,
     // 仅用于 instrumented UI 测试注入基于内存数据库的 ViewModel；正常页面不传
-    viewModelOverride: TicketListViewModel? = null
+    viewModelOverride: TicketListViewModel? = null,
+    // 仅用于 UI 测试：主页面确认退出时的动作；正常页面传 null 时结束当前 Activity
+    onExitConfirmed: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as HeatingApp
@@ -139,6 +159,36 @@ fun TicketListScreen(
     }
 
     val windowSize = LocalWindowInfo.current.containerSize
+
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    var lastBackPressAt by remember { mutableLongStateOf(0L) }
+    val exitApp: () -> Unit = onExitConfirmed ?: { context.findActivity()?.finish() }
+
+    // 系统返回键 / 全面屏返回手势（与标题栏返回一致）：
+    // 键盘打开时不拦截（交给 IME 先收起键盘，AppNavHost 也有一层保险）；
+    // 多选状态先退出多选；左滑「上膛」先取消删除；主页面需要 2 秒内再按一次才退出，避免误触。
+    BackHandler(enabled = !imeVisible) {
+        when {
+            selectionMode -> {
+                selectionMode = false
+                selectedIds = emptySet()
+            }
+            armedTicketId != null -> armedTicketId = null
+            else -> {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastBackPressAt in 0..EXIT_CONFIRM_WINDOW_MS) {
+                    lastBackPressAt = 0L
+                    exitApp()
+                } else {
+                    lastBackPressAt = now
+                    scope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        snackbarHostState.showSnackbar("再按一次退出")
+                    }
+                }
+            }
+        }
+    }
 
     // 列表变化后清理已选条目
     LaunchedEffect(state.items) {
@@ -704,7 +754,7 @@ private fun TicketCard(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .padding(vertical = 5.dp)
+                .padding(vertical = 3.dp)
                 .background(
                     MaterialTheme.colorScheme.errorContainer,
                     RoundedCornerShape(14.dp)
@@ -740,7 +790,7 @@ private fun TicketCard(
         ElevatedCard(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 5.dp)
+                .padding(vertical = 3.dp)
                 .offset { IntOffset(offsetX.roundToInt(), 0) }
                 .pointerInput(selectionMode, armed) {
                     detectHorizontalDragGestures(
@@ -769,7 +819,7 @@ private fun TicketCard(
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick),
             shape = MaterialTheme.shapes.medium
         ) {
-            Column(Modifier.padding(14.dp)) {
+            Column(Modifier.padding(12.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -793,7 +843,7 @@ private fun TicketCard(
                 }
 
                 if (ticket.content.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     Text(
                         text = ticket.content,
                         style = MaterialTheme.typography.bodyMedium,
@@ -803,7 +853,7 @@ private fun TicketCard(
                 }
 
                 if (ticket.contactNote.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     Text(
                         text = "备注：${TextClean.singleLine(ticket.contactNote)}",
                         style = MaterialTheme.typography.bodySmall,
@@ -816,7 +866,7 @@ private fun TicketCard(
                 // 上门时间：放在备注下方，字号与颜色和备注一致
                 val visitLabel = VisitTime.label(ticket.visitAt)
                 if (visitLabel.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     Text(
                         text = "上门：$visitLabel",
                         style = MaterialTheme.typography.bodySmall,
@@ -824,7 +874,7 @@ private fun TicketCard(
                     )
                 }
 
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

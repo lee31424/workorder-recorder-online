@@ -1,5 +1,6 @@
 package com.heating.repair.ui.trash
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -83,6 +84,12 @@ fun TrashScreen(onBack: () -> Unit) {
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingHardDelete by remember { mutableStateOf<TicketEntity?>(null) }
     var confirmBatchDelete by remember { mutableStateOf(false) }
+
+    // 系统返回 / 全面屏返回手势：多选状态下先退出多选（与标题栏的关闭按钮一致），不直接离开页面
+    BackHandler(enabled = selectionMode) {
+        selectionMode = false
+        selectedIds = emptySet()
+    }
 
     // 列表变化后清理已选条目
     LaunchedEffect(deleted) {

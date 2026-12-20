@@ -2,13 +2,16 @@ package com.heating.repair.ui.imports
 
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -39,12 +42,16 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,11 +71,13 @@ fun TicketImportScreen(
     initialText: String,
     fromShare: Boolean,
     onBack: () -> Unit,
-    onSaved: () -> Unit
+    onSaved: () -> Unit,
+    // 仅用于 instrumented UI 测试注入 ViewModel；正常页面不传
+    viewModelOverride: ImportViewModel? = null
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as HeatingApp
-    val viewModel: ImportViewModel = viewModel(
+    val viewModel: ImportViewModel = viewModelOverride ?: viewModel(
         factory = viewModelFactory {
             initializer {
                 ImportViewModel(app.graph.repository, app.graph.settings, fromShare)
@@ -92,12 +101,30 @@ fun TicketImportScreen(
 
     val selectedCount = viewModel.drafts.count { it.selected }
 
+    var showDiscardDialog by remember { mutableStateOf(false) }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    // 已粘贴文本或已解析出草稿，都算尚未保存的内容；保存中不允许返回
+    val hasUnsavedChanges = viewModel.inputText.isNotBlank() || viewModel.drafts.isNotEmpty()
+
+    // 标题栏返回箭头与系统返回 / 全面屏返回手势走同一入口：
+    // 键盘打开时先收起键盘；有未保存内容时确认是否放弃；保存中忽略返回；否则直接返回。
+    fun requestBack() {
+        when {
+            viewModel.saving -> return
+            imeVisible -> keyboardController?.hide()
+            hasUnsavedChanges -> showDiscardDialog = true
+            else -> onBack()
+        }
+    }
+    BackHandler(enabled = !imeVisible) { requestBack() }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(if (fromShare) "从微信分享导入" else "粘贴报修") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { requestBack() }) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "返回")
                     }
                 }
@@ -138,7 +165,8 @@ fun TicketImportScreen(
                 onValueChange = viewModel::setInput,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(140.dp),
+                    .height(140.dp)
+                    .testTag("import_text_input"),
                 placeholder = { Text("把微信里的报修消息粘贴到这里（可一次多条，用空行分隔）") },
                 label = { Text("报修文本") }
             )
@@ -239,6 +267,23 @@ fun TicketImportScreen(
             },
             dismissButton = {
                 TextButton(onClick = { viewModel.dismissDuplicates() }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text("放弃未保存的修改？") },
+            text = { Text("你粘贴或修改的内容还没有保存，返回后这些内容会丢失。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDiscardDialog = false
+                    onBack()
+                }) { Text("放弃") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) { Text("继续编辑") }
             }
         )
     }

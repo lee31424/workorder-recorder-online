@@ -1,5 +1,6 @@
 package com.heating.repair.ui.list
 
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertCountEquals
@@ -9,6 +10,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -38,6 +40,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 首页（TicketListScreen）的 Compose UI 测试（instrumented）：
@@ -92,7 +95,11 @@ class TicketListScreenTest {
         visitAt = visitAt
     )
 
-    private fun launchWith(tickets: List<TicketEntity>, awaitCount: String) {
+    private fun launchWith(
+        tickets: List<TicketEntity>,
+        awaitCount: String,
+        onExitConfirmed: (() -> Unit)? = null
+    ) {
         runBlocking {
             withContext(Dispatchers.IO) {
                 database.ticketDao().upsertAll(tickets)
@@ -114,7 +121,8 @@ class TicketListScreenTest {
                     onSettings = {},
                     onOpenTrash = {},
                     onOpenStats = {},
-                    viewModelOverride = viewModel
+                    viewModelOverride = viewModel,
+                    onExitConfirmed = onExitConfirmed
                 )
             }
         }
@@ -139,6 +147,12 @@ class TicketListScreenTest {
 
     private fun waitForState(predicate: (TicketListUiState) -> Boolean) {
         composeRule.waitUntil(timeoutMillis = 10_000) { predicate(viewModel.uiState.value) }
+    }
+
+    /** 模拟系统返回键 / 全面屏返回手势：向当前焦点窗口注入 KEYCODE_BACK（和真实返回键同一条输入链路，弹窗/菜单也能收到） */
+    private fun pressSystemBack() {
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        composeRule.waitForIdle()
     }
 
     /** 搜索框（顶部筛选区）在根布局中的位置；已离开组合则返回 null */
@@ -430,5 +444,71 @@ class TicketListScreenTest {
         composeRule.onNodeWithTag("ticket_search_field").performTextInput("甲")
         waitForState { it.query == "甲" && it.items.size == 7 }
         waitForTextContains("找到 7 条")
+    }
+
+    // ---------------- 返回键 / 返回手势 ----------------
+
+    @Test
+    fun back_atRoot_firstPressShowsHint_secondPressExits() {
+        val exitCount = AtomicInteger(0)
+        launchWith(
+            listOf(ticket("back-1", content = "退出一条")),
+            awaitCount = "共 1 条",
+            onExitConfirmed = { exitCount.incrementAndGet() }
+        )
+        // 第一次系统返回：只提示「再按一次退出」，不退出
+        pressSystemBack()
+        waitForTextContains("再按一次退出")
+        assertEquals(0, exitCount.get())
+        // 2 秒内再返回一次：退出（测试里注入的 onExitConfirmed 被调用）
+        pressSystemBack()
+        composeRule.waitUntil(timeoutMillis = 3_000) { exitCount.get() == 1 }
+        assertEquals(1, exitCount.get())
+    }
+
+    @Test
+    fun back_inSelectionMode_exitsSelectionFirst() {
+        val exitCount = AtomicInteger(0)
+        launchWith(
+            listOf(
+                ticket("back-sel-1", content = "多选返回一"),
+                ticket("back-sel-2", content = "多选返回二")
+            ),
+            awaitCount = "共 2 条",
+            onExitConfirmed = { exitCount.incrementAndGet() }
+        )
+        composeRule.onNodeWithText("多选返回一", substring = true).performTouchInput { longClick() }
+        waitForTextContains("已选 1 项")
+        // 多选状态下系统返回：只退出多选，不返回/不退出
+        pressSystemBack()
+        waitForTextGone("已选 1 项")
+        assertEquals(0, exitCount.get())
+        composeRule.onNodeWithTag("ticket_search_field").assertIsDisplayed()
+        // 退出多选后再按返回才进入「再按一次退出」提示
+        pressSystemBack()
+        waitForTextContains("再按一次退出")
+        assertEquals(0, exitCount.get())
+    }
+
+    @Test
+    fun back_withDropdownMenuOpen_closesMenuFirst() {
+        val exitCount = AtomicInteger(0)
+        launchWith(
+            listOf(ticket("back-menu-1", community = "测试小区A", building = "1号楼", content = "菜单返回一")),
+            awaitCount = "共 1 条",
+            onExitConfirmed = { exitCount.incrementAndGet() }
+        )
+        composeRule.onNodeWithTag("community_filter").performClick()
+        composeRule.onNodeWithTag("community_option_测试小区A").assertExists()
+        // 菜单打开时系统返回：只关闭菜单，不返回/不退出
+        pressSystemBack()
+        composeRule.onAllNodesWithTag("community_option_测试小区A").assertCountEquals(0)
+        composeRule.onNodeWithTag("ticket_search_field").assertIsDisplayed()
+        composeRule.onNodeWithTag("community_filter").assertTextContains("全部小区")
+        assertEquals(0, exitCount.get())
+        // 菜单关闭后再返回才进入退出确认
+        pressSystemBack()
+        waitForTextContains("再按一次退出")
+        assertEquals(0, exitCount.get())
     }
 }

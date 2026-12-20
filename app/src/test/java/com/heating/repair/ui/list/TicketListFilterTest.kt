@@ -336,6 +336,115 @@ class TicketListFilterTest {
         assertEquals(listOf("a2", "a3", "a1", "a5"), res.items.map { it.id })
     }
 
+    // ---------- 楼栋号归类：纯数字与「x号楼」归为 x号楼 ----------
+
+    @Test
+    fun `纯数字与带号楼后缀的楼栋归为同一类 统一显示为x号楼`() {
+        val all = listOf(
+            ticket("a", building = "3"),
+            ticket("b", building = "3号楼"),
+            ticket("c", building = "03号楼"),
+            ticket("d", building = "３"),
+            ticket("e", building = "5"),
+            ticket("f", building = "5号楼"),
+            ticket("g", building = "7栋"),
+            ticket("h", building = "3单元"),
+            ticket("i", building = "1、2号楼"),
+            ticket("j", building = "  ")
+        )
+        assertEquals(
+            listOf("1、2号楼", "3单元", "3号楼", "5号楼", "7栋"),
+            buildingsOf(all, "桃李春风")
+        )
+        assertEquals("3号楼", canonicalBuildingName("3"))
+        assertEquals("3号楼", canonicalBuildingName("03号楼"))
+        assertEquals("3号楼", canonicalBuildingName(" 03 号楼 "))
+        assertEquals("3号楼", canonicalBuildingName("３号楼"))
+        assertEquals("5号楼", canonicalBuildingName("５"))
+        assertEquals("7栋", canonicalBuildingName(" 7栋 "))
+        assertEquals("", canonicalBuildingName("  "))
+
+        // 选择「3号楼」/「3」/「03号楼」都匹配原始值为 3、3号楼、03号楼、３ 的工单
+        for (selected in listOf("3号楼", "3", "03号楼", "３")) {
+            val res = filterAndSortTickets(
+                all,
+                TicketListCriteria(filter = TicketFilter.ALL, community = "桃李春风", building = selected),
+                cutoff
+            )
+            assertEquals("选择「$selected」", "3号楼", res.building)
+            assertEquals("选择「$selected」", setOf("a", "b", "c", "d"), res.items.map { it.id }.toSet())
+        }
+    }
+
+    private fun statusPoolSample() = listOf(
+        ticket("u3", community = "金色外滩", building = "3", status = TicketStatus.UNDONE, content = "未三"),
+        ticket("u3b", community = "金色外滩", building = "3号楼", status = TicketStatus.UNDONE, content = "未三b"),
+        ticket("u5", community = "金色外滩", building = "5", status = TicketStatus.UNDONE, content = "未五"),
+        ticket("d5", community = "金色外滩", building = "5号楼", status = TicketStatus.DONE, content = "完五"),
+        ticket("d4", community = "金色外滩", building = "4", status = TicketStatus.DONE, content = "完四"),
+        ticket("d4b", community = "金色外滩", building = "4号楼", status = TicketStatus.DONE, content = "完四b"),
+        ticket("d7", community = "金色外滩", building = "7号楼", status = TicketStatus.DONE, content = "完七"),
+        ticket("a9", community = "金色外滩", building = "9号楼", status = TicketStatus.DONE, createdAt = cutoff - 100, content = "更早九"),
+        ticket("o8", community = "其他小区", building = "8号楼", status = TicketStatus.UNDONE, content = "他八")
+    )
+
+    @Test
+    fun `楼栋选项只包含当前页签的楼栋 未完成 已完成 全部 更早 各自独立`() {
+        val all = statusPoolSample()
+        fun options(filter: TicketFilter, query: String = "") = filterAndSortTickets(
+            all,
+            TicketListCriteria(filter = filter, query = query, community = "金色外滩"),
+            cutoff
+        ).buildings
+
+        // 未完成：只有未完成工单里的楼栋（3 和 3号楼 合并为一类、5 归为 5号楼）
+        assertEquals(listOf("3号楼", "5号楼"), options(TicketFilter.UNDONE))
+        // 已完成：只有已完成工单里的楼栋（4/4号楼 合并；5号楼 只在已完成里）
+        assertEquals(listOf("4号楼", "5号楼", "7号楼"), options(TicketFilter.DONE))
+        // 全部（不含更早工单）：未完成 + 已完成的楼栋
+        assertEquals(listOf("3号楼", "4号楼", "5号楼", "7号楼"), options(TicketFilter.ALL))
+        // 更早工单：只有更早工单里的楼栋
+        assertEquals(listOf("9号楼"), options(TicketFilter.ARCHIVE))
+        // 搜索时跨全部工单（含更早）：选项也是整个搜索范围里该小区的楼栋
+        assertEquals(listOf("3号楼", "4号楼", "5号楼", "7号楼", "9号楼"), options(TicketFilter.DONE, query = "九"))
+    }
+
+    @Test
+    fun `按页签选楼栋时归类匹配且未完成与已完成各自只返回本页签工单`() {
+        val all = statusPoolSample()
+        val undone5 = filterAndSortTickets(
+            all,
+            TicketListCriteria(filter = TicketFilter.UNDONE, community = "金色外滩", building = "5号楼"),
+            cutoff
+        )
+        assertEquals(listOf("u5"), undone5.items.map { it.id })
+        assertEquals("5号楼", undone5.building)
+
+        val done5 = filterAndSortTickets(
+            all,
+            TicketListCriteria(filter = TicketFilter.DONE, community = "金色外滩", building = "5号楼"),
+            cutoff
+        )
+        assertEquals(listOf("d5"), done5.items.map { it.id })
+
+        val done4 = filterAndSortTickets(
+            all,
+            TicketListCriteria(filter = TicketFilter.DONE, community = "金色外滩", building = "4"),
+            cutoff
+        )
+        assertEquals(setOf("d4", "d4b"), done4.items.map { it.id }.toSet())
+        assertEquals("4号楼", done4.building)
+
+        // 未完成页签中选「7号楼」（只在已完成里有）→ 回到全部楼栋，不出现永远空列表
+        val fallback = filterAndSortTickets(
+            all,
+            TicketListCriteria(filter = TicketFilter.UNDONE, community = "金色外滩", building = "7号楼"),
+            cutoff
+        )
+        assertNull(fallback.building)
+        assertEquals(setOf("u3", "u3b", "u5"), fallback.items.map { it.id }.toSet())
+    }
+
     // ---------- 搜索提示词与搜索能力 ----------
 
     @Test

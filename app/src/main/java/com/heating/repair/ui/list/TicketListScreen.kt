@@ -392,6 +392,7 @@ fun TicketListScreen(
                                     FilterChip(
                                         // 搜索时跨全部工单，页签不再表示范围；点页签会退出搜索并按该页签过滤
                                         selected = state.query.isBlank() && state.filter == filter,
+                                        modifier = Modifier.testTag("status_filter_${filter.name}"),
                                         onClick = {
                                             if (state.query.isNotBlank()) viewModel.setQuery("")
                                             viewModel.setFilter(filter)

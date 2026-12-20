@@ -449,6 +449,68 @@ class TicketListScreenTest {
         waitForTextContains("找到 7 条")
     }
 
+    @Test
+    fun buildingFilter_groupsNumericAndSuffix_andOnlyShowsCurrentTabBuildings() {
+        val tickets = listOf(
+            ticket("u3", community = "小区甲", building = "3", content = "未完三 漏水", updatedAt = now + 6_000),
+            ticket("u5", community = "小区甲", building = "5号楼", content = "未完五 漏水", updatedAt = now + 5_000),
+            ticket("d3", community = "小区甲", building = "3号楼", content = "已完成三 漏水", status = TicketStatus.DONE, updatedAt = now + 4_000),
+            ticket("d4", community = "小区甲", building = "4", content = "已完成四 漏水", status = TicketStatus.DONE, updatedAt = now + 3_000),
+            ticket("d7", community = "小区甲", building = "7号楼", content = "已完成七 漏水", status = TicketStatus.DONE, updatedAt = now + 2_000),
+            ticket("o9", community = "小区乙", building = "9", content = "他九 漏水", updatedAt = now + 1_000)
+        )
+        launchWith(tickets, awaitCount = "共 6 条")
+        composeRule.onNodeWithTag("community_filter").performClick()
+        composeRule.onNodeWithTag("community_option_小区甲").performClick()
+        // 未完成页签：只列未完成楼栋；原始「3」归为「3号楼」；已完成独有的 4号楼/7号楼 不出现
+        waitForState {
+            it.community == "小区甲" && it.filter == TicketFilter.UNDONE &&
+                it.buildings == listOf("3号楼", "5号楼")
+        }
+        composeRule.onNodeWithTag("building_filter").performClick()
+        composeRule.onNodeWithTag("building_option_3号楼").assertExists()
+        composeRule.onNodeWithTag("building_option_5号楼").assertExists()
+        composeRule.onAllNodesWithTag("building_option_4号楼").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("building_option_7号楼").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("building_option_3").assertCountEquals(0)
+        // 选归并后的 3号楼：只匹配未完成里原始值为 3 的工单；已完成里的原始 3号楼 不混入
+        composeRule.onNodeWithTag("building_option_3号楼").performClick()
+        waitForState { it.building == "3号楼" && it.items.map { t -> t.id } == listOf("u3") }
+        waitForTextContains("未完三 漏水")
+        composeRule.onAllNodesWithText("已完成三 漏水").assertCountEquals(0)
+
+        // 已完成页签：选项只剩已完成楼栋（原始 4 归为 4号楼）；3号楼 仍存在 → 保持选中，只显示已完成的 3号楼
+        composeRule.onNodeWithTag("status_filter_DONE").performClick()
+        waitForState {
+            it.filter == TicketFilter.DONE && it.building == "3号楼" &&
+                it.buildings == listOf("3号楼", "4号楼", "7号楼") &&
+                it.items.map { t -> t.id } == listOf("d3")
+        }
+        composeRule.onNodeWithTag("building_filter").performClick()
+        composeRule.onNodeWithTag("building_option_4号楼").assertExists()
+        composeRule.onNodeWithTag("building_option_7号楼").assertExists()
+        composeRule.onAllNodesWithTag("building_option_5号楼").assertCountEquals(0)
+        composeRule.onNodeWithTag("building_option_4号楼").performClick()
+        waitForState { it.building == "4号楼" && it.items.map { t -> t.id } == listOf("d4") }
+        composeRule.onNodeWithText("已完成四 漏水").assertExists()
+
+        // 全部页签：当前工单里的未完成 + 已完成楼栋（不含其他小区），4号楼 仍有效
+        composeRule.onNodeWithTag("status_filter_ALL").performClick()
+        waitForState {
+            it.filter == TicketFilter.ALL && it.building == "4号楼" &&
+                it.buildings == listOf("3号楼", "4号楼", "5号楼", "7号楼")
+        }
+        // 未完成页签：4号楼 在未完成里不存在 → 生效楼栋回退「全部楼栋」，选项只列未完成楼栋
+        composeRule.onNodeWithTag("status_filter_UNDONE").performClick()
+        waitForState {
+            it.filter == TicketFilter.UNDONE && it.building == null &&
+                it.buildings == listOf("3号楼", "5号楼") && it.items.size == 2
+        }
+        composeRule.onNodeWithTag("building_filter").performClick()
+        composeRule.onNodeWithTag("building_option_5号楼").assertExists()
+        composeRule.onAllNodesWithTag("building_option_4号楼").assertCountEquals(0)
+    }
+
     // ---------------- 返回键 / 返回手势 ----------------
 
     @Test

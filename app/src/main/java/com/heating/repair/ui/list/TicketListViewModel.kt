@@ -100,7 +100,7 @@ data class TicketListUiState(
     val community: String? = null,
     /** 生效的楼栋筛选；null = 全部楼栋（未选小区、或原楼栋已不存在） */
     val building: String? = null,
-    /** 当前所选小区下、从工单数据动态提取的楼栋（自然排序、去重、去空白） */
+    /** 当前页签（搜索时为全部工单）所选小区下的楼栋选项：已归类为「x号楼」、去重、自然排序 */
     val buildings: List<String> = emptyList(),
     val communities: List<String> = emptyList(),
     val sort: TicketSort = TicketSort.UPDATED,
@@ -110,12 +110,37 @@ data class TicketListUiState(
     val loaded: Boolean = false
 )
 
-/** 从某小区「已有工单」中提取楼栋：去空白、去重、忽略空楼栋，按自然数字排序 */
-internal fun buildingsOf(all: List<TicketEntity>, community: String?): List<String> {
+private val BUILDING_PURE_NUMBER = Regex("^[0-9０-９]+$")
+private val BUILDING_NUMBER_WITH_SUFFIX = Regex("^([0-9０-９]+)\\s*号楼$")
+
+/**
+ * 楼栋号归类：纯数字（如「3」「03」「３」）和数字后带「号楼」（如「3号楼」「3 号楼」）
+ * 都归为同一类，统一显示为「x号楼」（去前导零、全角转半角）；
+ * 其它楼栋名（A栋、7栋、3单元、1、2号楼、无 等）保持原样，只去掉首尾空白。
+ */
+internal fun canonicalBuildingName(raw: String): String {
+    val name = raw.trim()
+    if (name.isEmpty()) return ""
+    val digits = when {
+        BUILDING_PURE_NUMBER.matches(name) -> name
+        else -> BUILDING_NUMBER_WITH_SUFFIX.matchEntire(name)?.groupValues?.get(1) ?: return name
+    }
+    val ascii = buildString(digits.length) {
+        digits.forEach { ch -> append(if (ch in '０'..'９') ('0' + (ch - '０')) else ch) }
+    }
+    val number = ascii.trimStart('0').ifEmpty { "0" }
+    return "${number}号楼"
+}
+
+/**
+ * 从给定工单池（当前页签/搜索范围）中提取某小区的楼栋：
+ * 纯数字与「x号楼」归并为一类、去重、忽略空楼栋，按自然数字排序。
+ */
+internal fun buildingsOf(pool: List<TicketEntity>, community: String?): List<String> {
     if (community == null) return emptyList()
-    return all.asSequence()
+    return pool.asSequence()
         .filter { it.community == community }
-        .map { it.building.trim() }
+        .map { canonicalBuildingName(it.building) }
         .filter { it.isNotEmpty() }
         .distinct()
         .sortedWith(BuildingNameOrder)
@@ -197,12 +222,15 @@ internal fun filterAndSortTickets(
         else -> archived
     }
 
-    val buildings = buildingsOf(all, criteria.community)
-    // 所选楼栋在当前小区已不存在（数据变化）时按「全部楼栋」处理，不出现永远为空的筛选
-    val building = criteria.building?.takeIf { it in buildings }
+    // 楼栋选项跟随当前页签（未完成/已完成/全部/更早）的实际工单；搜索时是跨页签的全部工单。
+    // 纯数字与「x号楼」归为一类；所选楼栋在当前页签/小区不存在时按「全部楼栋」处理，不出现永远为空的筛选
+    val buildings = buildingsOf(byFilter, criteria.community)
+    val building = criteria.building
+        ?.let(::canonicalBuildingName)
+        ?.takeIf { it.isNotEmpty() && it in buildings }
     val filtered = byFilter.filter { ticket ->
         (criteria.community == null || ticket.community == criteria.community) &&
-            (building == null || ticket.building.trim() == building) &&
+            (building == null || canonicalBuildingName(ticket.building) == building) &&
             ticketMatchesQuery(ticket, criteria.query)
     }
 
@@ -232,6 +260,7 @@ internal fun ticketMatchesQuery(ticket: TicketEntity, rawQuery: String): Boolean
     return listOf(
         ticket.community,
         ticket.building,
+        canonicalBuildingName(ticket.building),
         ticket.unit,
         ticket.room,
         ticket.owner,
